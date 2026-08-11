@@ -26,9 +26,8 @@ def main():
             m = d / "metrics.csv"
             if not m.exists():
                 continue
-            r = pd.read_csv(m).iloc[0]
-            r = r.rename({"Unnamed: 0": "metric"}).to_dict()
-            rows.append(r)
+            s = pd.read_csv(m, index_col=0).iloc[:, 0]
+            rows.append(s.to_dict())
 
     if not rows:
         print("[summarize] nenhuma rodada encontrada", file=sys.stderr)

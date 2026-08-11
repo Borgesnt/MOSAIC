@@ -26,11 +26,11 @@ def load_rounds(scenario: str) -> pd.DataFrame:
     for d in sorted(base.glob("round*")):
         m = d / "metrics.csv"
         if m.exists():
-            rows.append(pd.read_csv(m).iloc[0])
+            rnd = int(d.name.replace("round", ""))
+            s = pd.read_csv(m, index_col=0).iloc[:, 0]
+            rows.append(s.to_dict() | {"round": rnd})
     if rows:
-        df = pd.DataFrame(rows)
-        df["round"] = [int(d.name.replace("round", "")) for d in sorted(base.glob("round*")) if (d / "metrics.csv").exists()]
-        return df
+        return pd.DataFrame(rows)
     return pd.DataFrame()
 
 
