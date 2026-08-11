@@ -1,0 +1,73 @@
+# MOSAIC — Detecção de Movimentação Lateral em Kubernetes sob mTLS STRICT
+
+Pipeline de experimentos para o TCC: detecção de ataques de movimentação
+lateral (MITRE ATT&CK T1046/T1110/T1210) em clusters Kubernetes com **mTLS
+STRICT** (Istio), fusionando telemetria de três camadas:
+
+| Camada | Fonte | Métricas |
+|---|---|---|
+| L3/L4 (eBPF) | Cilium + Hubble + node_sockstat | fwd_bytes, fwd_count, flows, syn, tw, orphan |
+| L7 (mesh) | Istio/Envoy sidecar (porta 15090) | rps, pct_2xx, pct_4xx, pct_5xx, p95 |
+| Overhead (H2) | Prometheus cAdvisor | CPU/RAM de prometheus, cilium, istiod, sidecars |
+
+Detector: **IsolationForest** por janela (baseline de treino 12 min, teste 5 min,
+grade de 15 s). Comparação de 3 cenários × 4 rodadas via **Wilcoxon** (H1: fusão >
+camada única).
+
+## Arquitetura
+
+- `kind` v0.32, k8s v1.34, 2 clusters: `mosaic-a` (eBPF-only, cenário A) e
+  `mosaic-b` (Istio STRICT, cenários B e hybrid). Online Boutique em ambos,
+  Fortio (100 qps) como carga de fundo no cluster do cenário.
+- Cilium/Hubble: `cilium/values.yaml`; Istio: `istio/profile.yaml` +
+  `istio/peer-authentication.yaml`; Prometheus: `monitoring/` (Service/PodMonitors
+  incl. `istio-sidecars` para a porta 15090).
+
+## Experimentos
+
+```bash
+# 1. venv
+scripts/bootstrap.sh
+
+# 2. rodadas (treino 12min + teste 5min por rodada)
+bash scripts/run_scenario.sh A 4 1      # 4 rodadas, cenário A
+bash scripts/run_scenario.sh B 4 1
+bash scripts/run_scenario.sh hybrid 4 1
+
+# overrides rápidos (teste de integração):
+MOSAIC_TRAIN_MIN=1 MOSAIC_TEST_MIN=1 .venv/bin/python ml/run_experiment.py A 99
+```
+
+Cada rodada gera `results/<cenario>/round<i>/`: `train_raw.parquet`,
+`test_raw.parquet`, `train_features.parquet`, `test_features.parquet`,
+`labeled.parquet`, `labeled_pred.parquet`, `timestamps.json` (ground truth dos
+ataques), `metrics.csv`, `overhead.csv`, `experiment.log`.
+
+## Ataques (MITRE ATT&CK)
+
+| Job | Técnica | Alvo | Visibilidade |
+|---|---|---|---|
+| `attacks/nmap-job.yaml` | T1046 (SYN scan) | shippingservice.ob.svc | L3/L4 (SYN ↑↑) |
+| `attacks/api-token-job.yaml` | T1210 (token SA) | API server | L3/L4 (fraca) |
+| `attacks/http-enum-job.yaml` | T1110/T1046 (enumeração HTTP in-mesh) | frontend.ob.svc | L7 (4xx ↑) + L3/L4 |
+| `attacks/redis-job.yaml` | T1210 (Redis) | redis-cart.ob.svc | L3/L4 (bloqueada por STRICT no mesh) |
+
+## Análise
+
+```bash
+.venv/bin/python ml/wilcoxon.py --out results/wilcoxon.csv   # testes emparelhados
+.venv/bin/python ml/plot.py <cenario> <round>                # features z + escore + rótulos
+.venv/bin/python ml/summarize.py                             # tabela resumo
+```
+
+## Arquivos principais
+
+```
+pipeline/    coleta (PromQL), fusão/z-score, rotulação
+ml/          model (IF), evaluate, wilcoxon, plot, run_experiment, summarize
+attacks/     jobs de ataque + namespace/RBAC
+monitoring/  valores do kube-prometheus-stack + Service/PodMonitors
+app/         Online Boutique (base + overlay) + Fortio
+cluster/     kind-configs
+scripts/     bootstrap + run_scenario
+```
