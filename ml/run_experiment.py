@@ -183,8 +183,14 @@ def main():
         attack_threads[name] = t
 
     test_secs = EXP["test_minutes"] * 60
-    print(f"[experiment] janela de teste ({EXP['test_minutes']}min) c/ ataques...", flush=True)
-    time.sleep(test_secs + 5)
+    # a coleta deve cobrir o último ataque (offset + duração + margem de agendamento)
+    last_end = max(a["offset_s"] + a["duration_s"] for a in ATTACKS.values())
+    window_end = t_test0 + last_end + 170
+    print(f"[experiment] janela de teste ({EXP['test_minutes']}min) c/ ataques... "
+          f"(fim esperado {datetime.fromtimestamp(window_end, timezone.utc):%H:%M:%S})",
+          flush=True)
+    while now_ts() < window_end:
+        time.sleep(10)
     for t in attack_threads.values():
         t.join(timeout=60)
     t_test1 = now_ts()
