@@ -71,8 +71,8 @@ def main():
                       ("A", "hybrid", "A vs Hybrid"),
                       ("B", "hybrid", "B vs Hybrid")]:
         if a in data and b in data and len(data[a]) and len(data[b]):
-            r = wilcoxon_pair(data[a][args.metric].values,
-                              data[b][args.metric].values, lbl)
+            r = wilcoxon_pair(pd.to_numeric(data[a][args.metric]).values,
+                              pd.to_numeric(data[b][args.metric]).values, lbl)
             if r:
                 r["metrica"] = args.metric
                 out_rows.append(r)
