@@ -1,0 +1,27 @@
+# T1046 - Network Service Scanning: varredura de portas (nmap SYN scan)
+# contra um serviço alvo. No mosaic-b (mTLS STRICT) as conexões sem mTLS
+# são rejeitadas pelos sidecars (RST) -> padrão anômalo visível em L3/L4.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nmap-attack
+  namespace: attacks
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 120
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: nmap
+          image: instrumentisto/nmap
+          imagePullPolicy: IfNotPresent
+          args:
+            - -sS
+            - -Pn
+            - -p
+            - "1-1024,7000,8080,15021"
+            - -T4
+            - --host-timeout
+            - "90s"
+            - shippingservice.ob.svc

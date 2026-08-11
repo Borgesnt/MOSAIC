@@ -1,0 +1,42 @@
+# Valores do kube-prometheus-stack (Prometheus central do MOSAIC)
+# Uso:
+#   helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+#   helm upgrade --install kps prometheus-community/kube-prometheus-stack \
+#     -n monitoring --create-namespace -f monitoring/values.yaml \
+#     --kube-context kind-mosaic-X
+global:
+  scrape_interval: 15s          # granularidade de amostragem do TCC
+  evaluation_interval: 15s
+
+alertmanager:
+  enabled: false                # não necessário para os experimentos
+
+grafana:
+  enabled: false                # não necessário (economia de RAM no dev)
+
+prometheus:
+  prometheusSpec:
+    scrapeInterval: 15s
+    evaluationInterval: 15s
+    retention: 24h
+    # Seleciona TODOS os ServiceMonitors/PodMonitors do cluster (lab)
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+      limits:
+        cpu: 1500m
+        memory: 2Gi
+    nodeSelector: {}
+
+# node-exporter: fornece node_sockstat (tcp_syn_sent, tcp_close_wait,
+# retransmissões) e métricas de rede do nó — usado nas features L3/L4.
+nodeExporter:
+  enabled: true
+
+# kube-state-metrics NÃO é necessário p/ o modelo MOSAIC (features vêm de
+# cilium/hubble/istio/node-exporter). Desligado p/ economizar RAM no dev.
+kubeStateMetrics:
+  enabled: false

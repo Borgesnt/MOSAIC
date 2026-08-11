@@ -1,0 +1,50 @@
+# Valores Helm para o Cilium (L3/L4) usado pelo MOSAIC
+# Instalação recomendada:
+#   cilium install --context kind-mosaic-X \
+#     --helm-values cilium/values.yaml \
+#     --set cluster.name=mosaic-X --set cluster.id=N
+#
+# Requisitos: cluster kind com disableDefaultCNI + kubeProxyMode none
+#             (ou cluster real Ubuntu 24.04 / kernel 6.8+)
+
+# Substitui o kube-proxy por datapath eBPF
+kubeProxyReplacement: true
+
+# Compatibilidade com Istio (sidecar): manter socket-level LB somente no
+# namespace do host. Se socketLB ficar ativo para pods, o Envoy sidecar é
+# contornado e a telemetria L7 deixa de ser capturada.
+socketLB:
+  hostNamespaceOnly: true
+
+ipam:
+  mode: kubernetes
+
+operator:
+  replicas: 1
+  prometheus:
+    enabled: true
+    port: 9963
+
+prometheus:
+  enabled: true
+  port: 9962
+
+hubble:
+  enabled: true
+  relay:
+    enabled: true
+  ui:
+    enabled: true
+  metrics:
+    enableOpenMetrics: true
+    enabled:
+      - dns
+      - drop
+      - tcp
+      - flow
+      - icmp
+      - port-distribution
+
+# Coexistência: não remover configs de outros CNIs (uso com Istio)
+cni:
+  exclusive: false

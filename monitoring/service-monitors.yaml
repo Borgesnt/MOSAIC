@@ -1,0 +1,113 @@
+# Monitores do Prometheus para as fontes de telemetria do MOSAIC.
+# Aplica-se a ambos os clusters (no mosaic-a o istiod não tem alvo).
+# Uso: kubectl --context kind-mosaic-X apply -f monitoring/service-monitors.yaml
+---
+# --- Cilium Agent (eBPF, portas 9962) ---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: cilium-agent
+  namespace: monitoring
+spec:
+  namespaceSelector:
+    matchNames:
+      - kube-system
+  selector:
+    matchLabels:
+      k8s-app: cilium
+  podMetricsEndpoints:
+    - port: prometheus
+      interval: 15s
+      path: /metrics
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+          action: replace
+---
+# --- Cilium Operator (porta 9963) ---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: cilium-operator
+  namespace: monitoring
+spec:
+  namespaceSelector:
+    matchNames:
+      - kube-system
+  selector:
+    matchLabels:
+      name: cilium-operator
+  podMetricsEndpoints:
+    - port: prometheus
+      interval: 15s
+      path: /metrics
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+          action: replace
+---
+# --- Hubble (fluxos L3/L4, porta 9965) ---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: hubble
+  namespace: monitoring
+spec:
+  namespaceSelector:
+    matchNames:
+      - kube-system
+  selector:
+    matchLabels:
+      k8s-app: cilium
+  podMetricsEndpoints:
+    - port: hubble-metrics
+      interval: 15s
+      path: /metrics
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+          action: replace
+---
+# --- istiod (plano de controle do Istio, porta 15014) ---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: istiod
+  namespace: monitoring
+spec:
+  selector:
+    matchLabels:
+      istio: pilot
+  namespaceSelector:
+    matchNames:
+      - istio-system
+  endpoints:
+    - port: http-monitoring
+      interval: 15s
+      path: /metrics
+---
+# --- Sidecars do Istio (telemetria L7: istio_requests_total, latência) ---
+# Coleta /stats/prometheus da porta 15090 (http-envoy-prom) de todos os
+# pods do namespace ob (todos têm sidecar injetado).
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: istio-sidecars
+  namespace: monitoring
+spec:
+  namespaceSelector:
+    matchNames:
+      - ob
+  selector:
+    matchLabels: {}
+  podMetricsEndpoints:
+    - port: http-envoy-prom
+      interval: 15s
+      path: /stats/prometheus
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_label_app]
+          targetLabel: app
+          action: replace
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+          action: replace

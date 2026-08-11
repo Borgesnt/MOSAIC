@@ -1,0 +1,25 @@
+# Dados coletados e resultados dos experimentos
+results/*
+!results/.gitkeep
+
+# Datasets e artefatos do pipeline
+pipeline/data/
+pipeline/output/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Ferramentas locais
+*.tgz
+istio-*/
+kubeconfig-*
+
+# Logs de ataque (ground truth bruto)
+attacks/timestamps/*.log
+!attacks/timestamps/.gitkeep
+
+# OS
+.DS_Store

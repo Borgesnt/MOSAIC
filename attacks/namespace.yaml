@@ -1,0 +1,6 @@
+# Namespace dos atacantes (fora do mesh de serviço no mosaic-b:
+# sem injeção de sidecar, simulando um agente comprometido externo ao mesh).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: attacks

@@ -1,0 +1,55 @@
+# Configuração do pipeline de fusão de telemetria MOSAIC
+# Janela de fusão = 60s (rate[1m]); resolução de amostragem = 15s.
+
+scenarios:
+  A:                          # eBPF-only (L3/L4)
+    cluster: kind-mosaic-a
+    prometheus: http://localhost:9091
+    features: [fwd_bytes, fwd_count, flows, syn, tw, orphan]
+  B:                          # mesh-only (L7)
+    cluster: kind-mosaic-b
+    prometheus: http://localhost:9090
+    features: [rps, pct_2xx, pct_4xx, pct_5xx, p95]
+  hybrid:                     # L3/L4 + L7 (fusão completa)
+    cluster: kind-mosaic-b
+    prometheus: http://localhost:9090
+    features: [fwd_bytes, fwd_count, flows, syn, tw, orphan, rps, pct_2xx, pct_4xx, pct_5xx, p95]
+
+features:
+  # --- L3/L4 (Cilium/eBPF + Hubble + node_sockstat) ---
+  fwd_bytes: 'sum(rate(cilium_forward_bytes_total[1m]))'
+  fwd_count: 'sum(rate(cilium_forward_count_total[1m]))'
+  flows:     'sum(rate(hubble_flows_processed_total[1m]))'
+  syn:       'sum(rate(hubble_tcp_flags_total{flag="SYN"}[1m]))'
+  tw:        'sum(node_sockstat_TCP_tw)'
+  orphan:    'sum(node_sockstat_TCP_orphan)'
+  # --- L7 (Istio/Envoy) ---
+  rps:       'sum(rate(istio_requests_total[1m]))'
+  pct_2xx:   '100 * sum(rate(istio_requests_total{response_code=~"2.."}[1m])) / (sum(rate(istio_requests_total[1m])) > 0 or vector(1))'
+  pct_4xx:   '100 * sum(rate(istio_requests_total{response_code=~"4.."}[1m])) / (sum(rate(istio_requests_total[1m])) > 0 or vector(1))'
+  pct_5xx:   '100 * sum(rate(istio_requests_total{response_code=~"5.."}[1m])) / (sum(rate(istio_requests_total[1m])) > 0 or vector(1))'
+  p95:       'histogram_quantile(0.95, sum(rate(istio_request_duration_milliseconds_bucket[1m])) by (le))'
+
+experiment:
+  resolution: 15            # passo da grade temporal (s)
+  fusion_window: 60         # janela de fusão (s) - usada no rate[1m]
+  train_minutes: 12         # baseline para treino do IsolationForest
+  test_minutes: 5           # janela de teste (com ataques)
+  rounds: 4                 # repetições por cenário
+  contamination: 0.10       # fração estimada de anomalias
+  model:
+    n_estimators: 200
+    max_features: 1.0
+    random_state: 42
+
+attacks:
+  nmap:
+    target: shippingservice.ob.svc   # varredura de porta (T1046)
+    ports: "1-1024,8080,15021"
+    duration_s: 90
+  api_token:
+    target: https://kubernetes.default.svc   # token SA -> API server (T1210)
+    duration_s: 60
+  redis:
+    target: redis-cart.ob.svc:6379          # exploração de Redis (T1210)
+    duration_s: 45

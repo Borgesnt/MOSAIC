@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Orquestrador dos experimentos MOSAIC.
+
+Executa um ciclo completo de um cenário (A/B/hybrid) para uma rodada:
+  1. Baseline (treino) por train_minutes;
+  2. Janela de teste com injeção de ataques (T1046 nmap, T1210 API+Redis)
+     com timestamps registrados;
+  3. Coleta -> fusão -> rotulação -> modelagem (IsolationForest) -> avaliação;
+  4. Overhead (CPU/mem) dos componentes de monitoramento (H2);
+  5. Artefatos salvos em results/<cenario>/round<i>/.
+
+Uso:
+    python3 ml/run_experiment.py <scenario> <round> [--skip-train]
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import pandas as pd
+import yaml
+
+from pipeline.collect import collect
+from pipeline.fuse import fuse
+from pipeline.label import label as apply_labels
+from ml.model import AnomalyDetector
+from ml.evaluate import evaluate
+
+CONFIG = yaml.safe_load((ROOT / "pipeline" / "config.yaml").read_text())
+EXP = CONFIG["experiment"]
+
+# overrides p/ teste rápido (ambiente): MOSAIC_TRAIN_MIN, MOSAIC_TEST_MIN
+if os.environ.get("MOSAIC_TRAIN_MIN"):
+    EXP["train_minutes"] = int(os.environ["MOSAIC_TRAIN_MIN"])
+if os.environ.get("MOSAIC_TEST_MIN"):
+    EXP["test_minutes"] = int(os.environ["MOSAIC_TEST_MIN"])
+
+ATTACKS = CONFIG["attacks"]
+MARGIN = 75  # s de lookback extra p/ rate[1m]
+
+SCEN_FEATS = {
+    s: CONFIG["scenarios"][s]["features"] for s in ("A", "B", "hybrid")
+}
+
+
+def now_ts() -> float:
+    return time.time()
+
+
+def run_kubectl(context: str, args: list[str], timeout: int = 120) -> str:
+    cmd = ["kubectl", "--context", context] + args
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    return proc.stdout + proc.stderr
+
+
+def wait_job(context: str, name: str, max_wait: int, log):
+    t0 = time.time()
+    while time.time() - t0 < max_wait:
+        out = run_kubectl(context, ["get", "job", name, "-n", "attacks",
+                                    "-o", "jsonpath={.status.succeeded}{'|'}{.status.failed}"])
+        out = out.strip().split("|")
+        try:
+            if int(out[0]) >= 1:
+                return True
+            if int(out[1]) >= 1:
+                return True
+        except (ValueError, IndexError):
+            pass
+        time.sleep(3)
+    return False
+
+
+def run_attack(context: str, job_file: str, log, label: str):
+    """Aplica o Job de ataque, aguarda conclusão e retorna (start, end)."""
+    run_kubectl(context, ["delete", "job", "-n", "attacks", "--all", "--ignore-not-found"])
+    time.sleep(2)
+    start = now_ts()
+    print(f"[experiment] ataque {label}: início {start:.3f}", flush=True, file=log)
+    run_kubectl(context, ["apply", "-f", str(job_file)])
+    name = Path(job_file).stem
+    wait_job(context, name, 150, log)
+    end = now_ts()
+    print(f"[experiment] ataque {label}: fim {end:.3f}", flush=True, file=log)
+    run_kubectl(context, ["delete", "job", name, "-n", "attacks", "--ignore-not-found"])
+    return start, end
+
+
+def collect_overhead(scenario: str, out_path: Path):
+    base = CONFIG["scenarios"][scenario]["prometheus"]
+    import requests
+    rows = {}
+    queries = {
+        "prometheus_cpu": "sum(rate(process_cpu_seconds_total{job='prometheus'}[5m]))",
+        "prometheus_rss": "sum(process_resident_memory_bytes{job='prometheus'})",
+        "cilium_cpu": "sum(rate(process_cpu_seconds_total{job='podMonitor/monitoring/cilium-agent/0'}[5m]))",
+        "cilium_rss": "sum(process_resident_memory_bytes{job='podMonitor/monitoring/cilium-agent/0'})",
+        "istiod_cpu": "sum(rate(process_cpu_seconds_total{job='serviceMonitor/monitoring/istiod/0'}[5m]))",
+        "istiod_rss": "sum(process_resident_memory_bytes{job='serviceMonitor/monitoring/istiod/0'})",
+        "prometheus_self_cpu": "sum(rate(prometheus_tsdb_head_samples_appended_total[5m]))",
+    }
+    for name, expr in queries.items():
+        try:
+            resp = requests.get(f"{base}/api/v1/query",
+                                params={"query": expr}, timeout=30).json()
+            vals = [float(r["value"][1]) for r in resp["data"]["result"]]
+            rows[name] = vals[0] if vals else float("nan")
+        except Exception as exc:
+            rows[name] = float("nan")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    pd.Series(rows).to_csv(out_path, header=True)
+    print(f"[experiment] overhead salvo: {out_path}", flush=True)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("scenario", choices=["A", "B", "hybrid"])
+    ap.add_argument("round", type=int)
+    ap.add_argument("--skip-train", action="store_true",
+                    help="pula a janela de baseline (usa coletas anteriores)")
+    args = ap.parse_args()
+
+    scen = args.scenario
+    cfg = CONFIG["scenarios"][scen]
+    context = cfg["cluster"]
+    feats = SCEN_FEATS[scen]
+
+    out_dir = ROOT / "results" / scen / f"round{args.round}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    log = open(out_dir / "experiment.log", "w")
+    log.write(f"[experiment] cenário={scen} rodada={args.round} "
+              f"início={datetime.now(timezone.utc).isoformat()}\n")
+
+    # 0. garante namespace de ataques + rbac
+    run_kubectl(context, ["apply", "-f", str(ROOT / "attacks" / "namespace.yaml")])
+    run_kubectl(context, ["apply", "-f", str(ROOT / "attacks" / "rbac.yaml")])
+
+    # 1. baseline de treino
+    t_train0 = now_ts() - MARGIN
+    if not args.skip_train:
+        train_secs = EXP["train_minutes"] * 60
+        print(f"[experiment] coleta baseline ({EXP['train_minutes']}min)...", flush=True)
+        time.sleep(train_secs)
+    t_train1 = now_ts() - MARGIN
+    print(f"[experiment] consultando treino [{t_train0:.0f},{t_train1:.0f}]", flush=True)
+    train_raw = out_dir / "train_raw.parquet"
+    collect(scen, t_train0, t_train1, str(train_raw))
+
+    # 2. janela de teste + ataques
+    t_test0 = now_ts() + 5
+    # agenda os ataques com offsets fixos dentro da janela de teste
+    schedule = [
+        ("nmap", ATTACKS["nmap"]["duration_s"], 10),
+        ("api_token", ATTACKS["api_token"]["duration_s"], 100),
+        ("redis", ATTACKS["redis"]["duration_s"], 200),
+    ]
+    timestamps = []
+    attack_threads = {}
+    import threading
+    def worker(name, job_file, dur, offset):
+        time.sleep(offset)
+        s, e = run_attack(context, job_file, log, name)
+        timestamps.append({"technique": name, "start": s, "end": e})
+
+    for name, dur, offset in schedule:
+        job_file = ROOT / "attacks" / f"{name}-job.yaml"
+        t = threading.Thread(target=worker, args=(name, job_file, dur, offset), daemon=True)
+        t.start()
+        attack_threads[name] = t
+
+    test_secs = EXP["test_minutes"] * 60
+    print(f"[experiment] janela de teste ({EXP['test_minutes']}min) c/ ataques...", flush=True)
+    time.sleep(test_secs + 5)
+    for t in attack_threads.values():
+        t.join(timeout=60)
+    t_test1 = now_ts()
+
+    ts_file = out_dir / "timestamps.json"
+    with open(ts_file, "w") as f:
+        json.dump(timestamps, f, indent=2)
+    print(f"[experiment] timestamps salvos: {ts_file}", flush=True)
+
+    # 3. coleta do teste + fusão + rótulos + modelo
+    test_raw = out_dir / "test_raw.parquet"
+    collect(scen, t_test0 - MARGIN, t_test1, str(test_raw))
+
+    train_df, test_df = fuse(scen, str(train_raw), str(test_raw), str(out_dir))
+    labeled = apply_labels(str(out_dir / "test_features.parquet"),
+                           str(ts_file), str(out_dir / "labeled.parquet"))
+
+    det = AnomalyDetector(scen).fit(train_df)
+    scores, preds, latency, fit_time = det.predict(test_df)
+    labeled = labeled.copy()
+    labeled["score"] = scores
+    labeled["pred"] = preds
+    labeled["latency_infer"] = latency
+    labeled.to_parquet(out_dir / "labeled_pred.parquet")
+
+    metrics = evaluate(str(out_dir / "labeled_pred.parquet"),
+                       str(out_dir / "metrics.csv"))
+    metrics["scenario"] = scen
+    metrics["round"] = args.round
+    metrics["fit_time_s"] = round(fit_time, 3)
+    metrics["infer_latency_s"] = round(latency, 4)
+    pd.Series(metrics).to_csv(out_dir / "metrics.csv", header=True)
+
+    # 4. overhead (H2)
+    collect_overhead(scen, out_dir / "overhead.csv")
+
+    log.write(f"[experiment] fim={datetime.now(timezone.utc).isoformat()}\n")
+    log.close()
+    print(f"[experiment] CONCLUÍDO cenário={scen} rodada={args.round} -> {out_dir}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

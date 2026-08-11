@@ -1,0 +1,19 @@
+# Cluster dev do Cenário B / Híbrido (Cilium + Istio)
+# Uso: kind create cluster --config cluster/kind-config-b.yaml
+#
+# Para o cluster real (3 nós Ubuntu 24.04) use 3 nós worker com a spec do TCC.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: mosaic-b
+nodes:
+  - role: control-plane
+    image: kindest/node:v1.34.8
+  - role: worker
+    image: kindest/node:v1.34.8
+  - role: worker
+    image: kindest/node:v1.34.8
+networking:
+  disableDefaultCNI: true
+  kubeProxyMode: none
+  podSubnet: "10.20.0.0/16"
+  serviceSubnet: "10.21.0.0/16"

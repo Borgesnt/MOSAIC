@@ -1,0 +1,27 @@
+# T1210 - Exploitation of Remote Services: tentativa de explorar o Redis
+# (cartservice) a partir de um agente externo ao mesh (movimento lateral).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: redis-attack
+  namespace: attacks
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 90
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: redis
+          image: redis:alpine
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -c
+            - |
+              END=$(( $(date +%s) + 40 ))
+              while [ "$(date +%s)" -lt "$END" ]; do
+                redis-cli -h redis-cart.ob.svc -p 6379 --connect-timeout 3 INFO > /dev/null 2>&1
+                redis-cli -h redis-cart.ob.svc -p 6379 --connect-timeout 3 CONFIG GET dir > /dev/null 2>&1
+                sleep 1
+              done

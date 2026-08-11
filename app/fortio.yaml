@@ -1,0 +1,39 @@
+# Fortio: gerador de carga contínuo -> frontend da Online Boutique.
+# Produz o tráfego "legítimo" de baseline/teste (RPS p/ as features L7).
+# No mosaic-b o namespace ob tem injeção de sidecar => tráfego mTLS real.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fortio
+  namespace: ob
+  labels:
+    app: fortio
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fortio
+  template:
+    metadata:
+      labels:
+        app: fortio
+    spec:
+      containers:
+        - name: fortio
+          image: fortio/fortio:latest
+          imagePullPolicy: IfNotPresent
+          args:
+            - load
+            - -qps=100
+            - -c=10
+            - -t=0
+            - -keepalive=false
+            - -timeout=3000ms
+            - http://frontend.ob.svc:80/
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi

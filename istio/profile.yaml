@@ -1,0 +1,48 @@
+# Perfil de instalação do Istio para o MOSAIC (Cenário B/Híbrido)
+# Uso:
+#   istioctl install --context kind-mosaic-b -f istio/profile.yaml --skip-confirmation
+apiVersion: install.istio.io/v1alpha1
+kind: IstioOperator
+metadata:
+  name: mosaic
+spec:
+  # Profile "default": istiod + sidecar injection, sem gateways extras
+  profile: default
+
+  meshConfig:
+    # Permite ao Prometheus enriquecer métricas com labels do workload
+    enablePrometheusMerge: true
+    defaultConfig:
+      proxyMetadata:
+        ISTIO_META_DNS_CAPTURE: "true"
+        ISTIO_META_DNS_AUTO_ALLOCATE: "true"
+      # Limites conservadores p/ o ambiente dev (12 vCPU / 11 GB)
+      proxyStatsMatcher:
+        inclusionPrefixes:
+          - "istio_request"
+          - "istio_response"
+          - "istio_tcp"
+          - "envoy_cluster"
+  values:
+    global:
+      meshID: mosaic-b
+      network: network1
+      multiCluster:
+        clusterName: mosaic-b
+      proxy:
+        resources:
+          requests:
+            cpu: 10m
+            memory: 64Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+    pilot:
+      autoscaleEnabled: false
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+        limits:
+          cpu: 1000m
+          memory: 1Gi

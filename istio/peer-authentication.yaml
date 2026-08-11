@@ -1,0 +1,11 @@
+# mTLS STRICT em todo o mesh (modelo Zero Trust do TCC)
+# Aplica-se a todos os workloads do mesh; tráfego sem mTLS é rejeitado.
+# Uso: kubectl --context kind-mosaic-b apply -f istio/peer-authentication.yaml
+apiVersion: security.istio.io/v1beta1
+kind: PeerAuthentication
+metadata:
+  name: default
+  namespace: istio-system
+spec:
+  mtls:
+    mode: STRICT

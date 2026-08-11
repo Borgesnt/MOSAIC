@@ -1,0 +1,22 @@
+# Cluster de produção experimental (spec homologada do TCC)
+# 3 nós worker x86_64, 4 vCPUs, 16 GB RAM, Ubuntu Server 24.04 LTS, kernel 6.8+
+# Uso: kind create cluster --config cluster/kind-config-prod.yaml
+#      (ou adapte para bare-metal/VMs com kubeadm/k3s/kubespray)
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: mosaic-prod
+nodes:
+  - role: control-plane
+    labels:
+      node-role.kubernetes.io/control-plane: ""
+  - role: worker
+    image: kindest/node:v1.34.8
+  - role: worker
+    image: kindest/node:v1.34.8
+  - role: worker
+    image: kindest/node:v1.34.8
+networking:
+  disableDefaultCNI: true
+  kubeProxyMode: none
+  podSubnet: "10.30.0.0/16"
+  serviceSubnet: "10.31.0.0/16"
