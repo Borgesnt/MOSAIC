@@ -15,6 +15,12 @@ spec:
             - /bin/sh
             - -c
             - |
+              i=0
+              until curl -s -o /dev/null -m 2 http://frontend.ob.svc:80/; do
+                i=$((i + 1))
+                [ "$i" -gt 30 ] && echo "preflight falhou" && exit 1
+                sleep 2
+              done
               END=$(($(date +%s) + 45))
               i=0
               while [ "$(date +%s)" -lt "$END" ]; do
