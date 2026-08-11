@@ -24,11 +24,11 @@ features:
   tw:        'sum(node_sockstat_TCP_tw)'
   orphan:    'sum(node_sockstat_TCP_orphan)'
   # --- L7 (Istio/Envoy) ---
-  rps:       'sum(rate(istio_requests_total[1m]))'
-  pct_2xx:   '100 * sum(rate(istio_requests_total{response_code=~"2.."}[1m])) / (sum(rate(istio_requests_total[1m])) > 0 or vector(1))'
-  pct_4xx:   '100 * sum(rate(istio_requests_total{response_code=~"4.."}[1m])) / (sum(rate(istio_requests_total[1m])) > 0 or vector(1))'
-  pct_5xx:   '100 * sum(rate(istio_requests_total{response_code=~"5.."}[1m])) / (sum(rate(istio_requests_total[1m])) > 0 or vector(1))'
-  p95:       'histogram_quantile(0.95, sum(rate(istio_request_duration_milliseconds_bucket[1m])) by (le))'
+  rps:       'sum(rate(istio_requests_total{reporter="source"}[1m]))'
+  pct_2xx:   '100 * (sum(rate(istio_requests_total{reporter="source",response_code=~"2.."}[1m])) or on() vector(0)) / (sum(rate(istio_requests_total{reporter="source"}[1m])) > 0 or vector(1))'
+  pct_4xx:   '100 * (sum(rate(istio_requests_total{reporter="source",response_code=~"4.."}[1m])) or on() vector(0)) / (sum(rate(istio_requests_total{reporter="source"}[1m])) > 0 or vector(1))'
+  pct_5xx:   '100 * (sum(rate(istio_requests_total{reporter="source",response_code=~"5.."}[1m])) or on() vector(0)) / (sum(rate(istio_requests_total{reporter="source"}[1m])) > 0 or vector(1))'
+  p95:       'histogram_quantile(0.95, sum(rate(istio_request_duration_milliseconds_bucket{reporter="source"}[1m])) by (le))'
 
 experiment:
   resolution: 15            # passo da grade temporal (s)
