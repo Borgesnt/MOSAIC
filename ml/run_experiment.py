@@ -60,6 +60,14 @@ def run_kubectl(context: str, args: list[str], timeout: int = 120) -> str:
     return proc.stdout + proc.stderr
 
 
+def job_name(job_file: Path) -> str:
+    """Nome do Job conforme metadata.name do YAML (não confiar no nome do arquivo)."""
+    try:
+        return yaml.safe_load(job_file.read_text())["metadata"]["name"]
+    except Exception:
+        return job_file.stem
+
+
 def wait_job(context: str, name: str, ns: str, max_wait: int, log):
     t0 = time.time()
     while time.time() - t0 < max_wait:
@@ -74,19 +82,31 @@ def wait_job(context: str, name: str, ns: str, max_wait: int, log):
         except (ValueError, IndexError):
             pass
         time.sleep(3)
+    print(f"[experiment] wait_job TIMEOUT: job={name} ns={ns} após {max_wait}s", flush=True, file=log)
     return False
 
 
 def run_attack(context: str, job_file: str, ns: str, log, label: str):
     """Aplica o Job de ataque, aguarda conclusão e retorna (start, end)."""
-    name = Path(job_file).stem
+    name = job_name(Path(job_file))
     run_kubectl(context, ["delete", "job", name, "-n", ns, "--ignore-not-found"])
     time.sleep(2)
     start = now_ts()
     print(f"[experiment] ataque {label}: início {start:.3f}", flush=True, file=log)
-    run_kubectl(context, ["apply", "-f", str(job_file)])
-    wait_job(context, name, ns, 150, log)
+    out = run_kubectl(context, ["apply", "-f", str(job_file)])
+    ok = wait_job(context, name, ns, 150, log)
     end = now_ts()
+    if not ok:
+        diag = run_kubectl(context, ["get", "job", name, "-n", ns, "-o", "yaml"])
+        pods = run_kubectl(context, ["get", "pods", "-n", ns, "-l", f"job-name={name}",
+                                     "-o", "jsonpath={range .items[*]}{.metadata.name}{' status='}{.status.phase}{' ready='}{.status.containerStatuses[*].ready}{'\n'}{end}"])
+        logs = run_kubectl(context, ["logs", "-n", ns, "-l", f"job-name={name}",
+                                     "--tail=20", "--all-containers"])
+        print(f"[experiment] ataque {label}: FALHOU/INCOMPLETO apply={out.strip()!r}\n"
+              f"--- job ---\n{diag}\n--- pods ---\n{pods}\n--- logs ---\n{logs}\n",
+              flush=True, file=log)
+    else:
+        print(f"[experiment] ataque {label}: apply={out.strip()!r}", flush=True, file=log)
     print(f"[experiment] ataque {label}: fim {end:.3f}", flush=True, file=log)
     run_kubectl(context, ["delete", "job", name, "-n", ns, "--ignore-not-found"])
     return start, end
@@ -164,7 +184,7 @@ def main():
     # 2. janela de teste + ataques (offsets lidos do config)
     t_test0 = now_ts() + 5
     schedule = sorted(
-        ((name, a["namespace"], a["duration_s"], a["offset_s"])
+        ((name, a["namespace"], a["duration_s"], a["offset_s"], a["job_file"])
          for name, a in ATTACKS.items()),
         key=lambda x: x[3],
     )
@@ -176,8 +196,8 @@ def main():
         s, e = run_attack(context, job_file, ns, log, name)
         timestamps.append({"technique": name, "start": s, "end": e})
 
-    for name, ns, dur, offset in schedule:
-        job_file = ROOT / "attacks" / f"{name}-job.yaml"
+    for name, ns, dur, offset, job_file_name in schedule:
+        job_file = ROOT / "attacks" / job_file_name
         t = threading.Thread(target=worker, args=(name, ns, job_file, dur, offset), daemon=True)
         t.start()
         attack_threads[name] = t
