@@ -60,10 +60,10 @@ def run_kubectl(context: str, args: list[str], timeout: int = 120) -> str:
     return proc.stdout + proc.stderr
 
 
-def wait_job(context: str, name: str, max_wait: int, log):
+def wait_job(context: str, name: str, ns: str, max_wait: int, log):
     t0 = time.time()
     while time.time() - t0 < max_wait:
-        out = run_kubectl(context, ["get", "job", name, "-n", "attacks",
+        out = run_kubectl(context, ["get", "job", name, "-n", ns,
                                     "-o", "jsonpath={.status.succeeded}{'|'}{.status.failed}"])
         out = out.strip().split("|")
         try:
@@ -77,34 +77,43 @@ def wait_job(context: str, name: str, max_wait: int, log):
     return False
 
 
-def run_attack(context: str, job_file: str, log, label: str):
+def run_attack(context: str, job_file: str, ns: str, log, label: str):
     """Aplica o Job de ataque, aguarda conclusão e retorna (start, end)."""
-    run_kubectl(context, ["delete", "job", "-n", "attacks", "--all", "--ignore-not-found"])
+    name = Path(job_file).stem
+    run_kubectl(context, ["delete", "job", name, "-n", ns, "--ignore-not-found"])
     time.sleep(2)
     start = now_ts()
     print(f"[experiment] ataque {label}: início {start:.3f}", flush=True, file=log)
     run_kubectl(context, ["apply", "-f", str(job_file)])
-    name = Path(job_file).stem
-    wait_job(context, name, 150, log)
+    wait_job(context, name, ns, 150, log)
     end = now_ts()
     print(f"[experiment] ataque {label}: fim {end:.3f}", flush=True, file=log)
-    run_kubectl(context, ["delete", "job", name, "-n", "attacks", "--ignore-not-found"])
+    run_kubectl(context, ["delete", "job", name, "-n", ns, "--ignore-not-found"])
     return start, end
 
 
 def collect_overhead(scenario: str, out_path: Path):
+    """Overhead (CPU/RAM) dos componentes de observabilidade via cAdvisor."""
     base = CONFIG["scenarios"][scenario]["prometheus"]
     import requests
-    rows = {}
     queries = {
-        "prometheus_cpu": "sum(rate(process_cpu_seconds_total{job='prometheus'}[5m]))",
-        "prometheus_rss": "sum(process_resident_memory_bytes{job='prometheus'})",
-        "cilium_cpu": "sum(rate(process_cpu_seconds_total{job='podMonitor/monitoring/cilium-agent/0'}[5m]))",
-        "cilium_rss": "sum(process_resident_memory_bytes{job='podMonitor/monitoring/cilium-agent/0'})",
-        "istiod_cpu": "sum(rate(process_cpu_seconds_total{job='serviceMonitor/monitoring/istiod/0'}[5m]))",
-        "istiod_rss": "sum(process_resident_memory_bytes{job='serviceMonitor/monitoring/istiod/0'})",
-        "prometheus_self_cpu": "sum(rate(prometheus_tsdb_head_samples_appended_total[5m]))",
+        "mem_prometheus_bytes": "sum(container_memory_working_set_bytes{namespace='monitoring', container='prometheus'})",
+        "cpu_prometheus_core": "sum(rate(container_cpu_usage_seconds_total{namespace='monitoring', container='prometheus'}[5m]))",
+        "mem_cilium_bytes": "sum(container_memory_working_set_bytes{namespace='kube-system', container='cilium-agent'})",
+        "cpu_cilium_core": "sum(rate(container_cpu_usage_seconds_total{namespace='kube-system', container='cilium-agent'}[5m]))",
+        "mem_cilium_operator_bytes": "sum(container_memory_working_set_bytes{namespace='kube-system', container=~'cilium-operator.*'})",
+        "cpu_cilium_operator_core": "sum(rate(container_cpu_usage_seconds_total{namespace='kube-system', container=~'cilium-operator.*'}[5m]))",
+        "total_mem_bytes": "sum(container_memory_working_set_bytes)",
+        "total_cpu_core": "sum(rate(container_cpu_usage_seconds_total[5m]))",
     }
+    if scenario != "A":
+        queries.update({
+            "mem_istiod_bytes": "sum(container_memory_working_set_bytes{namespace='istio-system', container='discovery'})",
+            "cpu_istiod_core": "sum(rate(container_cpu_usage_seconds_total{namespace='istio-system', container='discovery'}[5m]))",
+            "mem_sidecars_bytes": "sum(container_memory_working_set_bytes{namespace='ob', container='istio-proxy'})",
+            "cpu_sidecars_core": "sum(rate(container_cpu_usage_seconds_total{namespace='ob', container='istio-proxy'}[5m]))",
+        })
+    rows = {}
     for name, expr in queries.items():
         try:
             resp = requests.get(f"{base}/api/v1/query",
@@ -152,25 +161,24 @@ def main():
     train_raw = out_dir / "train_raw.parquet"
     collect(scen, t_train0, t_train1, str(train_raw))
 
-    # 2. janela de teste + ataques
+    # 2. janela de teste + ataques (offsets lidos do config)
     t_test0 = now_ts() + 5
-    # agenda os ataques com offsets fixos dentro da janela de teste
-    schedule = [
-        ("nmap", ATTACKS["nmap"]["duration_s"], 10),
-        ("api_token", ATTACKS["api_token"]["duration_s"], 100),
-        ("redis", ATTACKS["redis"]["duration_s"], 200),
-    ]
+    schedule = sorted(
+        ((name, a["namespace"], a["duration_s"], a["offset_s"])
+         for name, a in ATTACKS.items()),
+        key=lambda x: x[3],
+    )
     timestamps = []
     attack_threads = {}
     import threading
-    def worker(name, job_file, dur, offset):
+    def worker(name, ns, job_file, dur, offset):
         time.sleep(offset)
-        s, e = run_attack(context, job_file, log, name)
+        s, e = run_attack(context, job_file, ns, log, name)
         timestamps.append({"technique": name, "start": s, "end": e})
 
-    for name, dur, offset in schedule:
+    for name, ns, dur, offset in schedule:
         job_file = ROOT / "attacks" / f"{name}-job.yaml"
-        t = threading.Thread(target=worker, args=(name, job_file, dur, offset), daemon=True)
+        t = threading.Thread(target=worker, args=(name, ns, job_file, dur, offset), daemon=True)
         t.start()
         attack_threads[name] = t
 
@@ -180,6 +188,8 @@ def main():
     for t in attack_threads.values():
         t.join(timeout=60)
     t_test1 = now_ts()
+    for ns in {a["namespace"] for a in ATTACKS.values()}:
+        run_kubectl(context, ["delete", "job", "-n", ns, "--all", "--ignore-not-found"])
 
     ts_file = out_dir / "timestamps.json"
     with open(ts_file, "w") as f:

@@ -36,20 +36,31 @@ experiment:
   train_minutes: 12         # baseline para treino do IsolationForest
   test_minutes: 5           # janela de teste (com ataques)
   rounds: 4                 # repetições por cenário
-  contamination: 0.10       # fração estimada de anomalias
+  contamination: 0.10       # fração estimada de anomalias (baseline é puro)
   model:
     n_estimators: 200
-    max_features: 1.0
+    max_features: 0.5       # subamostragem de features melhora o isolamento
     random_state: 42
 
 attacks:
   nmap:
+    namespace: attacks
     target: shippingservice.ob.svc   # varredura de porta (T1046)
-    ports: "1-1024,8080,15021"
+    ports: "1-1024,7000,8080,15021"
     duration_s: 90
+    offset_s: 10
   api_token:
+    namespace: attacks
     target: https://kubernetes.default.svc   # token SA -> API server (T1210)
     duration_s: 60
-  redis:
-    target: redis-cart.ob.svc:6379          # exploração de Redis (T1210)
+    offset_s: 100
+  http_enum:
+    namespace: ob                        # in-mesh (sidecar) p/ visibilidade L7
+    target: http://frontend.ob.svc:80    # enumeração de caminhos HTTP (T1110)
     duration_s: 45
+    offset_s: 190
+  redis:
+    namespace: attacks
+    target: redis-cart.ob.svc:6379       # exploração de Redis (T1210)
+    duration_s: 40
+    offset_s: 255

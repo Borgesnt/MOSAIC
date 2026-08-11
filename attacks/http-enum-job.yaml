@@ -1,0 +1,27 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: http-enum-job
+  namespace: ob
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: enum
+          image: curlimages/curl:8.12.1
+          command:
+            - /bin/sh
+            - -c
+            - |
+              END=$(($(date +%s) + 45))
+              i=0
+              while [ "$(date +%s)" -lt "$END" ]; do
+                for p in admin.php wp-login.php .env api/v1/config api/v1/users dashboard backup.zip config.php readme.txt server-status redis.php debug shell.php test login console; do
+                  curl -s -o /dev/null -m 1 -w "%{http_code}\n" \
+                    "http://frontend.ob.svc:80/$p?q=$i" 2>/dev/null
+                done
+                i=$((i + 1))
+              done
+              echo "http_enum concluído"
