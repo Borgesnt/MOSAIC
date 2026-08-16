@@ -11,6 +11,7 @@ Uso:
 """
 import json
 import sys
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -24,25 +25,32 @@ FEATURES = CONFIG["features"]
 RESOLUTION = CONFIG["experiment"]["resolution"]
 
 
-def query_range(base_url, expr, start, end, step=RESOLUTION):
+def query_range(base_url, expr, start, end, step=RESOLUTION, retries=4):
     url = f"{base_url}/api/v1/query_range"
-    resp = requests.get(
-        url,
-        params={"query": expr, "start": start, "end": end, "step": step},
-        timeout=60,
-    )
-    resp.raise_for_status()
-    data = resp.json()["data"]["result"]
-    if not data:
-        return {}
-    series = {}
-    for s in data:
-        for ts, val in s["values"]:
-            v = float(val)
-            series.setdefault(int(ts), 0.0)
-            # se houver múltiplas séries (labels), soma
-            series[int(ts)] += v
-    return series
+    last_exc = None
+    for attempt in range(retries):
+        try:
+            resp = requests.get(
+                url,
+                params={"query": expr, "start": start, "end": end, "step": step},
+                timeout=60,
+            )
+            resp.raise_for_status()
+            data = resp.json()["data"]["result"]
+            if not data:
+                return {}
+            series = {}
+            for s in data:
+                for ts, val in s["values"]:
+                    v = float(val)
+                    series.setdefault(int(ts), 0.0)
+                    series[int(ts)] += v
+            return series
+        except Exception as exc:
+            last_exc = exc
+            print(f"[collect] retry {attempt + 1}/{retries} ({type(exc).__name__}: {exc})", flush=True)
+            time.sleep(2 * (attempt + 1))
+    raise last_exc
 
 
 def collect(scenario: str, start: float, end: float, out: str):

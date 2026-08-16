@@ -35,9 +35,21 @@ def fuse(scenario: str, train_path: str, test_path: str, out_dir: str,
     feats = CONFIG["scenarios"][scenario]["features"]
 
     if standardize:
-        mu, sd = train[feats].mean(), train[feats].std().replace(0, 1.0)
-        train_s = (train[feats] - mu) / sd
-        test_s = (test[feats] - mu) / sd
+        mu = train[feats].mean()
+        sd = train[feats].std()
+        # Regularização para features com variância nula no baseline
+        # (ex.: rate_4xx/rate_5xx, ~0 em regime normal): um piso de escala
+        # (sd_floor) + ruído de medição mínimo no treino dá ao IsolationForest
+        # uma dimensão particionável, mantendo o teste com z ~ (x-mu)/sd_floor.
+        # Sem isso, coluna constante no treino é ignorada pelos splits.
+        sd_floor = 0.1
+        scale = sd.replace(0, sd_floor)
+        const = list(sd[sd == 0].index)
+        rng = np.random.default_rng(42)
+        train_s = (train[feats] - mu) / scale
+        test_s = (test[feats] - mu) / scale
+        for c in const:
+            train_s[c] = train_s[c] + rng.normal(0.0, 1.0, len(train_s))
         train_s.columns = [f"{c}_z" for c in train_s.columns]
         test_s.columns = [f"{c}_z" for c in test_s.columns]
         train = pd.concat([train[feats], train_s], axis=1)

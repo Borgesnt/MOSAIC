@@ -7,12 +7,13 @@ STRICT** (Istio), fusionando telemetria de três camadas:
 | Camada | Fonte | Métricas |
 |---|---|---|
 | L3/L4 (eBPF) | Cilium + Hubble + node_sockstat | fwd_bytes, fwd_count, flows, syn, tw, orphan |
-| L7 (mesh) | Istio/Envoy sidecar (porta 15090) | rps, pct_2xx, pct_4xx, pct_5xx, p95 |
+| L7 (mesh) | Istio/Envoy sidecar (porta 15090) | rps, rate_2xx, rate_4xx, rate_5xx, p95 |
 | Overhead (H2) | Prometheus cAdvisor | CPU/RAM de prometheus, cilium, istiod, sidecars |
 
-Detector: **IsolationForest** por janela (baseline de treino 12 min, teste 5 min,
+Detector: **IsolationForest** por janela (baseline de treino 12 min, teste 7 min,
 grade de 15 s). Comparação de 3 cenários × 4 rodadas via **Wilcoxon** (H1: fusão >
-camada única).
+camada única). No cenário hybrid, **ensemble** de dois IF independentes (eBPF +
+mesh), combinados por OR (sub-modelo marca anomalia se qualquer plano isolar).
 
 ## Arquitetura
 
@@ -29,7 +30,7 @@ camada única).
 # 1. venv
 scripts/bootstrap.sh
 
-# 2. rodadas (treino 12min + teste 5min por rodada)
+# 2. rodadas (treino 12min + teste 7min por rodada)
 bash scripts/run_scenario.sh A 4 1      # 4 rodadas, cenário A
 bash scripts/run_scenario.sh B 4 1
 bash scripts/run_scenario.sh hybrid 4 1
@@ -48,9 +49,12 @@ ataques), `metrics.csv`, `overhead.csv`, `experiment.log`.
 | Job | Técnica | Alvo | Visibilidade |
 |---|---|---|---|
 | `attacks/nmap-job.yaml` | T1046 (SYN scan) | shippingservice.ob.svc | L3/L4 (SYN ↑↑) |
-| `attacks/api-token-job.yaml` | T1210 (token SA) | API server | L3/L4 (fraca) |
-| `attacks/http-enum-job.yaml` | T1110/T1046 (enumeração HTTP in-mesh) | frontend.ob.svc | L7 (4xx ↑) + L3/L4 |
-| `attacks/redis-job.yaml` | T1210 (Redis) | redis-cart.ob.svc | L3/L4 (bloqueada por STRICT no mesh) |
+| `attacks/http-enum-job.yaml` | T1110 (enumeração HTTP barulhenta, in-mesh) | frontend.ob.svc | L7 (4xx ↑↑) + L3/L4 |
+| `attacks/stealth-l7-job.yaml` | T1110/T1078 (probe lento ~1 req/s, in-mesh) | frontend.ob.svc | **L7 apenas** (4xx ~1/s sustentado; L3/L4 plano) |
+
+O desenho garante um ataque exclusivo de cada plano (nmap → eBPF; stealth-L7 →
+mesh) e um compartilhado (http_enum → ambos), de modo que cada cenário de plano
+único tem um ponto cego e o hybrid (ensemble) cobre 100% do conjunto.
 
 ## Análise
 

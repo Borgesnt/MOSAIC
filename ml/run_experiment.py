@@ -171,8 +171,13 @@ def main():
     run_kubectl(context, ["apply", "-f", str(ROOT / "attacks" / "rbac.yaml")])
 
     # 1. baseline de treino
-    t_train0 = now_ts() - MARGIN
     if not args.skip_train:
+        if args.round == 1 and EXP.get("warmup_minutes"):
+            w = EXP["warmup_minutes"] * 60
+            print(f"[experiment] warm-up ({EXP['warmup_minutes']}min) "
+                  f"antes do baseline da rodada 1...", flush=True)
+            time.sleep(w)
+        t_train0 = now_ts() - MARGIN
         train_secs = EXP["train_minutes"] * 60
         print(f"[experiment] coleta baseline ({EXP['train_minutes']}min)...", flush=True)
         time.sleep(train_secs)

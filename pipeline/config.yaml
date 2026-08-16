@@ -9,11 +9,12 @@ scenarios:
   B:                          # mesh-only (L7)
     cluster: kind-mosaic-b
     prometheus: http://localhost:9090
-    features: [rps, pct_2xx, pct_4xx, pct_5xx, p95]
+    features: [rps, rate_2xx, rate_4xx, rate_5xx, p95]
   hybrid:                     # L3/L4 + L7 (fusão completa)
     cluster: kind-mosaic-b
     prometheus: http://localhost:9090
-    features: [fwd_bytes, fwd_count, flows, syn, tw, orphan, rps, pct_2xx, pct_4xx, pct_5xx, p95]
+    features: [fwd_bytes, fwd_count, flows, syn, tw, orphan, rps, rate_2xx, rate_4xx, rate_5xx, p95]
+    ensemble: [A, B]          # sub-modelos IF independentes (eBPF + mesh), combinados por OR
 
 features:
   # --- L3/L4 (Cilium/eBPF + Hubble + node_sockstat) ---
@@ -29,14 +30,22 @@ features:
   pct_4xx:   '100 * (sum(rate(istio_requests_total{reporter="source",response_code=~"4.."}[1m])) or on() vector(0)) / (sum(rate(istio_requests_total{reporter="source"}[1m])) > 0 or vector(1))'
   pct_5xx:   '100 * (sum(rate(istio_requests_total{reporter="source",response_code=~"5.."}[1m])) or on() vector(0)) / (sum(rate(istio_requests_total{reporter="source"}[1m])) > 0 or vector(1))'
   p95:       'histogram_quantile(0.95, sum(rate(istio_request_duration_milliseconds_bucket{reporter="source"}[1m])) by (le))'
+  # --- L7 (Istio/Envoy) taxas absolutas: stealth L7 gera 1-2 req/s de erro,
+  #     diluídos como percentual (~0.3% com ~400 req/s de fundo) mas saltam
+  #     como taxa absoluta (1-2/s vs ~0 no baseline) ---
+  rate_2xx:  '(sum(rate(istio_requests_total{reporter="source",response_code=~"2.."}[1m])) or on() vector(0))'
+  rate_4xx:  '(sum(rate(istio_requests_total{reporter="source",response_code=~"4.."}[1m])) or on() vector(0))'
+  rate_5xx:  '(sum(rate(istio_requests_total{reporter="source",response_code=~"5.."}[1m])) or on() vector(0))'
 
 experiment:
   resolution: 15            # passo da grade temporal (s)
   fusion_window: 60         # janela de fusão (s) - usada no rate[1m]
   train_minutes: 12         # baseline para treino do IsolationForest
-  test_minutes: 5           # janela de teste (com ataques)
+  test_minutes: 7           # janela de teste (com ataques)
   rounds: 4                 # repetições por cenário
-  contamination: 0.10       # fração estimada de anomalias (baseline é puro)
+  warmup_minutes: 5         # estabiliza a stack de rede antes da baseline da rodada 1
+  contamination: 0.20       # fração esperada de anomalias na janela de teste
+                             # (threshold = quantil dos scores de treino)
   model:
     n_estimators: 200
     max_features: 0.5       # subamostragem de features melhora o isolamento
@@ -50,21 +59,15 @@ attacks:
     duration_s: 90
     offset_s: 10
     job_file: nmap-job.yaml
-  api_token:
-    namespace: attacks
-    target: https://kubernetes.default.svc   # token SA -> API server (T1210)
-    duration_s: 60
-    offset_s: 100
-    job_file: api-token-job.yaml
   http_enum:
     namespace: ob                        # in-mesh (sidecar) p/ visibilidade L7
-    target: http://frontend.ob.svc:80    # enumeração de caminhos HTTP (T1110)
+    target: http://frontend.ob.svc:80    # enumeração barulhenta de caminhos (T1110)
     duration_s: 45
     offset_s: 190
     job_file: http-enum-job.yaml
-  redis:
-    namespace: attacks
-    target: redis-cart.ob.svc:6379       # exploração de Redis (T1210)
-    duration_s: 40
-    offset_s: 255
-    job_file: redis-job.yaml
+  stealth_l7:
+    namespace: ob                        # in-mesh (sidecar) p/ visibilidade L7
+    target: http://frontend.ob.svc:80    # probe lento de caminhos (T1110/T1078)
+    duration_s: 150                      # ~1 req/s -> invisível no L3/L4, visível no L7
+    offset_s: 300                        # gap >= 60s pós http_enum: rate[1m] limpo
+    job_file: stealth-l7-job.yaml

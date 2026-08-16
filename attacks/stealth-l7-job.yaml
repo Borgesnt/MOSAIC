@@ -1,0 +1,34 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: stealth-l7-job
+  namespace: ob
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: stealth
+          image: curlimages/curl:8.12.1
+          command:
+            - /bin/sh
+            - -c
+            - |
+              i=0
+              until curl -s -o /dev/null -m 2 http://frontend.ob.svc:80/; do
+                i=$((i + 1))
+                [ "$i" -gt 30 ] && echo "preflight falhou" && exit 1
+                sleep 2
+              done
+              END=$(($(date +%s) + 150))
+              while [ "$(date +%s)" -lt "$END" ]; do
+                for p in /login /admin.php /.env /api/v1/users /dashboard /backup.zip \
+                         /config.php /debug /shell /secret /token /oauth/callback; do
+                  [ "$(date +%s)" -ge "$END" ] && break
+                  curl -s -o /dev/null -m 1 -w "%{http_code}\n" \
+                    "http://frontend.ob.svc:80$p" 2>/dev/null
+                  sleep 1
+                done
+              done
+              echo "stealth_l7 concluído"
