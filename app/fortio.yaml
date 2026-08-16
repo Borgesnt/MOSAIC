@@ -27,7 +27,7 @@ spec:
             - -qps=100
             - -c=10
             - -t=0
-            - -keepalive=false
+            - -keepalive=true
             - -timeout=3000ms
             - http://frontend.ob.svc:80/
           resources:

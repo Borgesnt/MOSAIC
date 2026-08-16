@@ -12,30 +12,23 @@ sub-modelo o marcar (OR), com threshold por sub-modelo = quantil
 (contamination) dos scores de treino. O score combinado é o mínimo entre
 os scores dos sub-modelos (o plano mais "anômalo").
 
+Para reprodutibilidade entre rodadas, a semente pode ser fixada por
+construtor (`seed`); por padrão usa `model.random_state` do config.
+
 Retorna predições binárias (1=anomalia) e escores de anomalia.
 """
-import numpy as np
-from sklearn.ensemble import IsolationForest
-
 from pathlib import Path
+
+import numpy as np
 import yaml
+from sklearn.ensemble import IsolationForest
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = yaml.safe_load((ROOT / "pipeline" / "config.yaml").read_text())
 
 
-def _make_if(cfg: dict) -> IsolationForest:
-    return IsolationForest(
-        n_estimators=cfg["model"]["n_estimators"],
-        max_features=cfg["model"]["max_features"],
-        contamination=cfg["contamination"],
-        random_state=cfg["model"]["random_state"],
-        n_jobs=-1,
-    )
-
-
 class AnomalyDetector:
-    def __init__(self, scenario: str, config: dict | None = None):
+    def __init__(self, scenario: str, config: dict | None = None, seed: int | None = None):
         self.scenario = scenario
         self.cfg = config or CONFIG["experiment"]
         feats = CONFIG["scenarios"][scenario]["features"]
@@ -46,61 +39,79 @@ class AnomalyDetector:
             for sub in ens:
                 sub_feats = CONFIG["scenarios"][sub]["features"]
                 self.groups.append([f"{c}_z" for c in sub_feats])
+        self.seed = seed if seed is not None else int(self.cfg["model"]["random_state"])
         self.models: list[IsolationForest] = []
         self._thresholds: list[float] = []
+        # scores (decision_function) de treino por grupo: usados na calibração
+        # offline do threshold (operating point) e na análise AUC/PR-AUC.
+        self.train_group_scores: list[np.ndarray] = []
         self._fit_time = None
+
+    def _make_if(self) -> IsolationForest:
+        return IsolationForest(
+            n_estimators=self.cfg["model"]["n_estimators"],
+            max_features=self.cfg["model"]["max_features"],
+            contamination=self.cfg["contamination"],
+            random_state=self.seed,
+            n_jobs=-1,
+        )
 
     def fit(self, X_train):
         import time
         t0 = time.perf_counter()
-        if self.groups:
-            for group in self.groups:
-                model = _make_if(self.cfg)
-                model.fit(X_train[group].values)
-                scores = model.decision_function(X_train[group].values)
-                thr = np.percentile(scores, self.cfg["contamination"] * 100)
-                self.models.append(model)
-                self._thresholds.append(float(thr))
-        else:
-            model = _make_if(self.cfg).fit(X_train[self.feature_cols].values)
-            scores = model.decision_function(X_train[self.feature_cols].values)
+        groups = self.groups or [self.feature_cols]
+        self.models, self._thresholds, self.train_group_scores = [], [], []
+        for group in groups:
+            model = self._make_if().fit(X_train[group].values)
+            dec = model.decision_function(X_train[group].values)
+            thr = np.percentile(dec, self.cfg["contamination"] * 100)
             self.models.append(model)
-            self._thresholds.append(float(np.percentile(scores, self.cfg["contamination"] * 100)))
+            self._thresholds.append(float(thr))
+            self.train_group_scores.append(dec)
         self._fit_time = time.perf_counter() - t0
         return self
 
-    def predict(self, X_test):
-        """Retorna (scores, predicoes) - predicao 1 = anomalia."""
+    def _predict_impl(self, X_test):
         import time
         t0 = time.perf_counter()
-        if self.groups:
-            scores = np.full(len(X_test), np.inf)
-            preds = np.zeros(len(X_test), dtype=int)
-            for model, group, thr in zip(self.models, self.groups, self._thresholds):
-                s = model.decision_function(X_test[group].values)
-                scores = np.minimum(scores, s)
-                preds |= (s < thr).astype(int)
-        else:
-            vals = X_test[self.feature_cols].values
-            scores = self.models[0].decision_function(vals)
-            preds = (scores < self._thresholds[0]).astype(int)
+        groups = self.groups or [self.feature_cols]
+        n = len(X_test)
+        scores = np.full(n, np.inf)
+        preds = np.zeros(n, dtype=int)
+        per_group_dec = []
+        for model, group, thr in zip(self.models, groups, self._thresholds):
+            dec = model.decision_function(X_test[group].values)
+            scores = np.minimum(scores, dec)
+            preds |= (dec < thr).astype(int)
+            per_group_dec.append(dec)
         latency = time.perf_counter() - t0
+        return scores, preds, latency, per_group_dec
+
+    def predict(self, X_test):
+        """Retorna (scores, predicoes, latency, fit_time) - predicao 1 = anomalia."""
+        scores, preds, latency, _ = self._predict_impl(X_test)
         return scores, preds, latency, self._fit_time
+
+    def predict_groups(self, X_test):
+        """Score combinado (min), pred (OR), latência e scores por grupo.
+
+        Útil para análise offline de regras de fusão alternativas.
+        Retorna (scores, preds, latency, per_group_decisions).
+        """
+        return self._predict_impl(X_test)
+
+    @property
+    def train_anomaly(self) -> np.ndarray:
+        """Score de anomalia combinado de treino (-min das decisions)."""
+        return -np.min(np.vstack(self.train_group_scores), axis=0)
 
 
 if __name__ == "__main__":
     import sys
-    import pandas as pd
 
-    scen = sys.argv[1]
-    train_f, test_f = sys.argv[2], sys.argv[3]
-    train = pd.read_parquet(train_f)
-    test = pd.read_parquet(test_f)
-    det = AnomalyDetector(scen).fit(train)
-    scores, preds, latency, fit_time = det.predict(test)
-    test = test.copy()
-    test["score"] = scores
-    test["pred"] = preds
-    test.to_parquet(sys.argv[4])
-    print(f"[model] fit={fit_time:.2f}s inferência={latency:.3f}s "
-          f"anomalias={preds.sum()} ({100 * preds.mean():.1f}%)")
+    import pandas as pd
+    tr = pd.read_parquet(sys.argv[1])
+    te = pd.read_parquet(sys.argv[2])
+    det = AnomalyDetector(sys.argv[3]).fit(tr)
+    s, p, lat, ft = det.predict(te)
+    pd.DataFrame({"score": s, "pred": p}).to_csv(sys.argv[4])

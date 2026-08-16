@@ -42,10 +42,11 @@ experiment:
   fusion_window: 60         # janela de fusão (s) - usada no rate[1m]
   train_minutes: 12         # baseline para treino do IsolationForest
   test_minutes: 7           # janela de teste (com ataques)
-  rounds: 4                 # repetições por cenário
+  rounds: 10                # repetições por cenário (oficial)
   warmup_minutes: 5         # estabiliza a stack de rede antes da baseline da rodada 1
   contamination: 0.20       # fração esperada de anomalias na janela de teste
                              # (threshold = quantil dos scores de treino)
+  seed: 42                  # semente base; cada rodada usa seed + round
   model:
     n_estimators: 200
     max_features: 0.5       # subamostragem de features melhora o isolamento

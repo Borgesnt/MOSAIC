@@ -30,8 +30,7 @@ def _t_epoch(idx: pd.DatetimeIndex) -> np.ndarray:
     return naive.view("int64").astype("float64") / scale
 
 
-def load_round(scen: str, r: int):
-    d = RES / scen / f"round{r}"
+def load_round(scen: str, d: Path):
     m = d / "metrics.csv"
     if not m.exists():
         return None
@@ -73,6 +72,13 @@ def peakz(te: pd.DataFrame, ts: list) -> dict:
     return out
 
 
+def round_dirs(scen: str) -> list[Path]:
+    base = RES / scen
+    if not base.exists():
+        return []
+    return sorted(base.glob("round*"), key=lambda d: int(d.name.replace("round", "")))
+
+
 def main() -> None:
     print("=" * 62)
     print("1) F1 / P / R / FPR por rodada (mediana em destaque)")
@@ -80,10 +86,11 @@ def main() -> None:
     f1_med, fpr_med = {}, {}
     for scen in SCENS:
         rows = []
-        for r in range(1, 5):
-            lr = load_round(scen, r)
+        for d in round_dirs(scen):
+            lr = load_round(scen, d)
             if lr is None:
                 continue
+            r = int(d.name.replace("round", ""))
             s = lr["metrics"]
             rows.append((r, s["f1"], s["precision"], s["recall"], s["fpr"],
                          int(s["tp"]), int(s["fp"])))
@@ -103,8 +110,8 @@ def main() -> None:
     print("=" * 62)
     for scen in SCENS:
         sums = {a: [0, 0] for a in ATTACKS}
-        for r in range(1, 5):
-            lr = load_round(scen, r)
+        for d in round_dirs(scen):
+            lr = load_round(scen, d)
             if lr is None:
                 continue
             per, _, _ = attack_breakdown(lr["te"], lr["ts"])
@@ -123,8 +130,8 @@ def main() -> None:
     print("=" * 62)
     for scen in SCENS:
         agg = {a: [] for a in ATTACKS}
-        for r in range(1, 5):
-            lr = load_round(scen, r)
+        for d in round_dirs(scen):
+            lr = load_round(scen, d)
             if lr is None:
                 continue
             for a, zs in peakz(lr["te"], lr["ts"]).items():
@@ -142,15 +149,17 @@ def main() -> None:
             print(f"  {a:12s} {top}")
 
     print("\n" + "=" * 62)
-    print("4) Wilcoxon pareado (F1 e FPR), n=4 rodadas")
+    print("4) Wilcoxon pareado (F1 e FPR), emparelhado por rodada")
     print("=" * 62)
     pairs = [("A", "B"), ("A", "hybrid"), ("B", "hybrid")]
     for m, name in (("f1", "F1"), ("fpr", "FPR")):
         print(f"\n  [{name}]")
         for x, y in pairs:
             xv, yv = [], []
-            for r in range(1, 5):
-                lx, ly = load_round(x, r), load_round(y, r)
+            xmap = {int(d.name.replace("round", "")): d for d in round_dirs(x)}
+            ymap = {int(d.name.replace("round", "")): d for d in round_dirs(y)}
+            for r in sorted(set(xmap) & set(ymap)):
+                lx, ly = load_round(x, xmap[r]), load_round(y, ymap[r])
                 if lx and ly:
                     xv.append(float(lx["metrics"][m]))
                     yv.append(float(ly["metrics"][m]))

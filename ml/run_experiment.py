@@ -2,12 +2,14 @@
 """Orquestrador dos experimentos MOSAIC.
 
 Executa um ciclo completo de um cenário (A/B/hybrid) para uma rodada:
-  1. Baseline (treino) por train_minutes;
-  2. Janela de teste com injeção de ataques (T1046 nmap, T1210 API+Redis)
-     com timestamps registrados;
+  1. Preflight (namespace ob + Prometheus) e baseline (treino) por train_minutes;
+  2. Janela de teste com injeção de ataques (nmap T1046, http_enum T1110,
+     stealth_l7 T1110/T1078) com timestamps registrados;
   3. Coleta -> fusão -> rotulação -> modelagem (IsolationForest) -> avaliação;
   4. Overhead (CPU/mem) dos componentes de monitoramento (H2);
   5. Artefatos salvos em results/<cenario>/round<i>/.
+
+Cada rodada usa seed = experiment.seed + round (independência entre repetições).
 
 Uso:
     python3 ml/run_experiment.py <scenario> <round> [--skip-train]
@@ -52,6 +54,43 @@ SCEN_FEATS = {
 
 def now_ts() -> float:
     return time.time()
+
+
+def preflight(context: str, prometheus_url: str, log) -> None:
+    """Verifica pré-requisitos do round antes de coletar (evita rodadas vazias)."""
+    import requests
+    out = run_kubectl(context, ["get", "ns", "ob"])
+    if "Error" in out or "No resources" in out:
+        print(f"[preflight] FALHOU: namespace ob não responde no ctx {context}\n{out}",
+              flush=True, file=log)
+        raise SystemExit(f"[preflight] namespace ob indisponível em {context}")
+    ready = False
+    for attempt in range(10):
+        try:
+            r = requests.get(f"{prometheus_url}/-/ready", timeout=10)
+            if r.status_code == 200:
+                ready = True
+                break
+        except Exception:
+            pass
+        print(f"[preflight] prometheus não pronto ({attempt + 1}/10), aguardando...",
+              flush=True, file=log)
+        time.sleep(6)
+    if not ready:
+        raise SystemExit(f"[preflight] Prometheus {prometheus_url} indisponível")
+    print(f"[preflight] OK: ob + Prometheus {prometheus_url}", flush=True)
+
+
+def check_collects(train_df, test_df, log) -> None:
+    """Failsafe: aborta a rodada se a coleta gerou dados insuficientes."""
+    n_tr, n_te = len(train_df), len(test_df)
+    print(f"[failsafe] train={n_tr} test={n_te}", flush=True, file=log)
+    if n_tr < 20 or n_te < 20:
+        raise SystemExit(f"[failsafe] dados insuficientes (train={n_tr}, test={n_te})")
+    nan_frac = float(test_df.isna().mean().mean())
+    if nan_frac > 0.3:
+        raise SystemExit(f"[failsafe] alta fração de NaN no teste ({nan_frac:.2f})")
+    print(f"[failsafe] OK (NaN={nan_frac:.3f})", flush=True)
 
 
 def run_kubectl(context: str, args: list[str], timeout: int = 120) -> str:
@@ -163,12 +202,14 @@ def main():
     out_dir = ROOT / "results" / scen / f"round{args.round}"
     out_dir.mkdir(parents=True, exist_ok=True)
     log = open(out_dir / "experiment.log", "w")
-    log.write(f"[experiment] cenário={scen} rodada={args.round} "
+    seed = EXP.get("seed", 42) + args.round
+    log.write(f"[experiment] cenário={scen} rodada={args.round} seed={seed} "
               f"início={datetime.now(timezone.utc).isoformat()}\n")
 
-    # 0. garante namespace de ataques + rbac
+    # 0. garante namespace de ataques + rbac + preflight de saúde
     run_kubectl(context, ["apply", "-f", str(ROOT / "attacks" / "namespace.yaml")])
     run_kubectl(context, ["apply", "-f", str(ROOT / "attacks" / "rbac.yaml")])
+    preflight(context, cfg["prometheus"], log)
 
     # 1. baseline de treino
     if not args.skip_train:
@@ -232,10 +273,12 @@ def main():
     collect(scen, t_test0 - MARGIN, t_test1, str(test_raw))
 
     train_df, test_df = fuse(scen, str(train_raw), str(test_raw), str(out_dir))
+    check_collects(train_df, test_df, log)
     labeled = apply_labels(str(out_dir / "test_features.parquet"),
                            str(ts_file), str(out_dir / "labeled.parquet"))
 
-    det = AnomalyDetector(scen).fit(train_df)
+    seed = EXP.get("seed", 42) + args.round
+    det = AnomalyDetector(scen, seed=seed).fit(train_df)
     scores, preds, latency, fit_time = det.predict(test_df)
     labeled = labeled.copy()
     labeled["score"] = scores
@@ -247,6 +290,7 @@ def main():
                        str(out_dir / "metrics.csv"))
     metrics["scenario"] = scen
     metrics["round"] = args.round
+    metrics["seed"] = seed
     metrics["fit_time_s"] = round(fit_time, 3)
     metrics["infer_latency_s"] = round(latency, 4)
     pd.Series(metrics).to_csv(out_dir / "metrics.csv", header=True)
