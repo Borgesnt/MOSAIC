@@ -4,7 +4,7 @@ Guia para agentes que forem continuar o **código** do experimento. Para o
 contexto do TCC e o plano geral, ver `~/Videos/TCC1__Alfredo_/AGENTS.md`.
 
 > **Atenção**: este checkout (`~/Videos/MOSAIC`) está ATRÁS do repo canônico em
-> `~/MOSAIC` na VM (`ubuntu@3.82.79.16`). Ao reconciliar, rode o rsync descrito
+> `~/MOSAIC` na VM. Ao reconciliar, rode o rsync descrito
 > no handoff do TCC. Arquivos que só existem no remote: `scripts/batch-rounds.sh`,
 > `scripts/preflight-datapath.sh`, `ml/per_attack_recall.py`, `docs/CAUSA-RAIZ.md`,
 > `docs/PROTOCOLO_LAB_4H.md`.

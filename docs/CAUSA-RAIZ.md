@@ -1,6 +1,6 @@
 # Causa raiz: o atacante estava fora da malha, e a malha é mTLS STRICT
 
-Diagnostico fechado em 2026-10-01 no cluster `3.82.79.16`.
+Diagnostico fechado em 2026-10-01 no cluster de laboratorio.
 
 ## Resumo em uma linha
 
