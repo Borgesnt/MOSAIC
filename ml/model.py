@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
-"""Modelo de detecção de anomalias: IsolationForest (single ou ensemble).
+"""Modelo de detecção de anomalias: IsolationForest com fusão por features.
 
-Cenários A (eBPF) e B (mesh): um único IsolationForest sobre as features
-z-score do cenário, com threshold = quantil (contamination) dos scores de
-treino (mesma calibração do ensemble, para comparação justa entre cenários).
+    Cenários A (eBPF) e B (mesh): um único IsolationForest sobre as features
+    z-score do cenário, calibrado no ponto operacional ``target_fpr``.
 
-Cenário hybrid: ensemble de dois IsolationForest independentes — um sobre
-as features L3/L4 (eBPF) e outro sobre as features L7 (mesh), conforme
-`scenarios.hybrid.ensemble` no config. Um ponto é anomalia se QUALQUER
-sub-modelo o marcar (OR), com threshold por sub-modelo = quantil
-(contamination) dos scores de treino. O score combinado é o mínimo entre
-os scores dos sub-modelos (o plano mais "anômalo").
+O cenário hybrid usa, por padrão, um único IsolationForest sobre todas as
+features L3/L4 e L7. A regra OR de dois modelos é mantida apenas para a
+comparação experimental, selecionável por ``fusion_strategy="or"``.
 
 Para reprodutibilidade entre rodadas, a semente pode ser fixada por
 construtor (`seed`); por padrão usa `model.random_state` do config.
@@ -28,12 +24,15 @@ CONFIG = yaml.safe_load((ROOT / "pipeline" / "config.yaml").read_text())
 
 
 class AnomalyDetector:
-    def __init__(self, scenario: str, config: dict | None = None, seed: int | None = None):
+    def __init__(self, scenario: str, config: dict | None = None, seed: int | None = None,
+                 fusion_strategy: str | None = None):
         self.scenario = scenario
         self.cfg = config or CONFIG["experiment"]
         feats = CONFIG["scenarios"][scenario]["features"]
         self.feature_cols = [f"{c}_z" for c in feats]
-        ens = CONFIG["scenarios"][scenario].get("ensemble")
+        scenario_cfg = CONFIG["scenarios"][scenario]
+        ens = scenario_cfg.get("fusion_groups")
+        self.fusion_strategy = fusion_strategy or scenario_cfg.get("fusion_strategy", "single_if")
         self.groups = []
         if ens:
             for sub in ens:
@@ -59,12 +58,14 @@ class AnomalyDetector:
     def fit(self, X_train):
         import time
         t0 = time.perf_counter()
-        groups = self.groups or [self.feature_cols]
+        groups = self.groups if self.fusion_strategy == "or" else [self.feature_cols]
         self.models, self._thresholds, self.train_group_scores = [], [], []
         for group in groups:
             model = self._make_if().fit(X_train[group].values)
             dec = model.decision_function(X_train[group].values)
-            thr = np.percentile(dec, self.cfg["contamination"] * 100)
+            target_fpr = float(self.cfg.get("target_fpr", self.cfg["contamination"]))
+            group_alpha = target_fpr / len(groups)
+            thr = np.percentile(dec, group_alpha * 100)
             self.models.append(model)
             self._thresholds.append(float(thr))
             self.train_group_scores.append(dec)
@@ -74,7 +75,7 @@ class AnomalyDetector:
     def _predict_impl(self, X_test):
         import time
         t0 = time.perf_counter()
-        groups = self.groups or [self.feature_cols]
+        groups = self.groups if self.fusion_strategy == "or" else [self.feature_cols]
         n = len(X_test)
         scores = np.full(n, np.inf)
         preds = np.zeros(n, dtype=int)

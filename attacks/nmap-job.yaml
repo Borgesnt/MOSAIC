@@ -8,7 +8,7 @@ metadata:
   namespace: attacks
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 120
+  activeDeadlineSeconds: 180
   template:
     spec:
       restartPolicy: Never
@@ -16,12 +16,20 @@ spec:
         - name: nmap
           image: instrumentisto/nmap
           imagePullPolicy: IfNotPresent
-          args:
-            - -sS
-            - -Pn
-            - -p
-            - "1-1024,7000,8080,15021"
-            - -T4
-            - --host-timeout
-            - "90s"
-            - shippingservice.ob.svc
+          # Uma varredura isolada termina em ~15-20 s; repete até cobrir os
+          # 90 s nominais (duration_s do config) para a janela ter amostras.
+          command:
+            - /bin/sh
+            - -c
+            - |
+              START=$(date +%s)
+              END=$((START + 90))
+              n=0
+              while [ "$(date +%s)" -lt "$END" ]; do
+                LEFT=$((END - $(date +%s)))
+                nmap -sS -Pn -p "1-1024,7000,8080,15021" -T4 \
+                  --host-timeout "${LEFT}s" shippingservice.ob.svc >/dev/null 2>&1
+                n=$((n + 1))
+              done
+              echo "nmap varreduras=$n"
+              echo "MOSAIC_WINDOW start=$START end=$(date +%s)"

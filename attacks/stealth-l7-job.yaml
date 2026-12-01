@@ -21,7 +21,8 @@ spec:
                 [ "$i" -gt 30 ] && echo "preflight falhou" && exit 1
                 sleep 2
               done
-              END=$(($(date +%s) + 150))
+              START=$(date +%s)
+              END=$((START + 150))
               while [ "$(date +%s)" -lt "$END" ]; do
                 for p in /login /admin.php /.env /api/v1/users /dashboard /backup.zip \
                          /config.php /debug /shell /secret /token /oauth/callback; do
@@ -31,4 +32,5 @@ spec:
                   sleep 1
                 done
               done
+              echo "MOSAIC_WINDOW start=$START end=$(date +%s)"
               echo "stealth_l7 concluído"

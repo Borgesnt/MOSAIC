@@ -10,7 +10,7 @@ STRICT** (Istio), fusionando telemetria de três camadas:
 | L7 (mesh) | Istio/Envoy sidecar (porta 15090) | rps, rate_2xx, rate_4xx, rate_5xx, p95 |
 | Overhead (H2) | Prometheus cAdvisor | CPU/RAM de prometheus, cilium, istiod, sidecars |
 
-Detector: **IsolationForest** por janela (baseline de treino 12 min, teste 7 min,
+Detector: **IsolationForest** por janela (baseline oficial de treino de 24 h, teste mínimo de 11 min,
 grade de 15 s). Comparação de 3 cenários × 4 rodadas via **Wilcoxon** (H1: fusão >
 camada única). No cenário hybrid, **ensemble** de dois IF independentes (eBPF +
 mesh), combinados por OR (sub-modelo marca anomalia se qualquer plano isolar).
@@ -26,6 +26,36 @@ mesh), combinados por OR (sub-modelo marca anomalia se qualquer plano isolar).
 
 ## Experimentos
 
+### Piloto de até duas horas (AWS Academy ou VM)
+
+Depois de copiar a pasta para a VM Ubuntu, execute somente:
+
+```bash
+bash scripts/setup-host.sh
+# saia e entre novamente na sessão para ativar o grupo docker
+bash scripts/bootstrap.sh
+bash scripts/pilot-2h.sh
+```
+
+O comando recria os clusters de laboratório e produz `results/pilot/` e uma
+rodada `round99` para cada cenário. Ele é uma verificação operacional, não a
+evidência estatística final.
+
+### Piloto em cluster Kubernetes já existente
+
+Para Charmed Kubernetes com Cilium já instalado, não execute os scripts que
+criam Kind. No nó de controle, após copiar a pasta e preparar as ferramentas,
+use:
+
+```bash
+bash scripts/bootstrap-existing-cluster.sh
+bash scripts/pilot-existing-cluster.sh
+```
+
+Esse script preserva o cluster e o Cilium; instala Istio/Prometheus e remove
+somente o namespace de laboratório `ob` entre os cenários A e B. Ele exige ao
+menos quatro nós `Ready` e permissões administrativas no cluster.
+
 ```bash
 # 1. venv
 scripts/bootstrap.sh
@@ -36,7 +66,7 @@ bash scripts/run_scenario.sh B 4 1
 bash scripts/run_scenario.sh hybrid 4 1
 
 # overrides rápidos (teste de integração):
-MOSAIC_TRAIN_MIN=1 MOSAIC_TEST_MIN=1 .venv/bin/python ml/run_experiment.py A 99
+MOSAIC_TRAIN_MIN=2 MOSAIC_TEST_MIN=11 .venv/bin/python ml/run_experiment.py A 99
 ```
 
 Cada rodada gera `results/<cenario>/round<i>/`: `train_raw.parquet`,

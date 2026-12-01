@@ -1,0 +1,46 @@
+# Braço (b) do experimento de impacto — o atacante FORA da malha.
+#
+# Payload IDÊNTICO ao `http-enum-job.yaml` (mesmos paths, mesmo alvo
+# `frontend.ob.svc:80`, mesma duração), a única diferença é a POSIÇÃO:
+# namespace `attacks`, que NÃO tem injeção de sidecar. É isso que isola a
+# variável do experimento.
+#
+# O que se espera medir (e por quê):
+#   - eBPF (cenário A): vê o volume de conexões — SYN, fluxos, RST.
+#   - L7 (cenário B): NÃO vê nada em `reporter="source"`, porque não há
+#     sidecar de origem. Sob mTLS STRICT as conexões são resetadas no inbound;
+#     mesmo em PERMISSIVE só haveria telemetria `reporter="destination"`.
+#   -> o MESMO ataque que B pega in-mesh (braço a) some aqui.
+#
+# Sem preflight de propósito: contra STRICT o reset é o resultado esperado,
+# não uma falha do atacante.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: http-enum-external
+  namespace: attacks
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 180
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: enum-external
+          image: curlimages/curl:8.12.1
+          command:
+            - /bin/sh
+            - -c
+            - |
+              START=$(date +%s)
+              END=$((START + 45))
+              i=0
+              while [ "$(date +%s)" -lt "$END" ]; do
+                for p in admin.php wp-login.php .env api/v1/config api/v1/users dashboard backup.zip config.php readme.txt server-status redis.php debug shell.php test login console; do
+                  curl -s -o /dev/null -m 1 -w "%{http_code}\n" \
+                    "http://frontend.ob.svc:80/$p?q=$i" 2>/dev/null
+                done
+                i=$((i + 1))
+              done
+              echo "MOSAIC_WINDOW start=$START end=$(date +%s)"
+              echo "http_enum_external concluido"

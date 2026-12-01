@@ -17,6 +17,7 @@ Uso:
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -31,9 +32,10 @@ import yaml
 
 from pipeline.collect import collect
 from pipeline.fuse import fuse
-from pipeline.label import label as apply_labels
+from pipeline.label import _epoch_seconds, label as apply_labels
 from ml.model import AnomalyDetector
 from ml.evaluate import evaluate
+from ml.integrity import check_attacks, load_specs
 
 CONFIG = yaml.safe_load((ROOT / "pipeline" / "config.yaml").read_text())
 EXP = CONFIG["experiment"]
@@ -43,6 +45,8 @@ if os.environ.get("MOSAIC_TRAIN_MIN"):
     EXP["train_minutes"] = int(os.environ["MOSAIC_TRAIN_MIN"])
 if os.environ.get("MOSAIC_TEST_MIN"):
     EXP["test_minutes"] = int(os.environ["MOSAIC_TEST_MIN"])
+if os.environ.get("MOSAIC_WARMUP_MIN"):
+    EXP["warmup_minutes"] = int(os.environ["MOSAIC_WARMUP_MIN"])
 
 ATTACKS = CONFIG["attacks"]
 MARGIN = 75  # s de lookback extra p/ rate[1m]
@@ -133,7 +137,7 @@ def run_attack(context: str, job_file: str, ns: str, log, label: str):
     start = now_ts()
     print(f"[experiment] ataque {label}: início {start:.3f}", flush=True, file=log)
     out = run_kubectl(context, ["apply", "-f", str(job_file)])
-    ok = wait_job(context, name, ns, 150, log)
+    ok = wait_job(context, name, ns, 300, log)
     end = now_ts()
     if not ok:
         diag = run_kubectl(context, ["get", "job", name, "-n", ns, "-o", "yaml"])
@@ -147,8 +151,49 @@ def run_attack(context: str, job_file: str, ns: str, log, label: str):
     else:
         print(f"[experiment] ataque {label}: apply={out.strip()!r}", flush=True, file=log)
     print(f"[experiment] ataque {label}: fim {end:.3f}", flush=True, file=log)
+    # A janela real do ataque (impressa pelo próprio Job) exclui preflight e
+    # agendamento do pod; o relógio do orquestrador fica como fallback.
+    job_logs = run_kubectl(context, ["logs", "-n", ns, f"job/{name}", "-c", job_container(Path(job_file))])
+    window = parse_window(job_logs)
+    if window:
+        print(f"[experiment] ataque {label}: MOSAIC_WINDOW {window[0]:.0f}-{window[1]:.0f} "
+              f"(relógio local {start:.0f}-{end:.0f})", flush=True, file=log)
+        start, end = window
+    else:
+        print(f"[experiment] ataque {label}: sem MOSAIC_WINDOW, usando relógio local",
+              flush=True, file=log)
     run_kubectl(context, ["delete", "job", name, "-n", ns, "--ignore-not-found"])
     return start, end
+
+
+def parse_window(text: str):
+    m = re.search(r"MOSAIC_WINDOW start=(\d+) end=(\d+)", text or "")
+    if not m:
+        return None
+    s, e = float(m.group(1)), float(m.group(2))
+    return (s, e) if e > s else None
+
+
+def job_container(job_file: Path) -> str:
+    doc = yaml.safe_load(job_file.read_text())
+    return doc["spec"]["template"]["spec"]["containers"][0]["name"]
+
+
+def write_integrity(out_dir: Path, timestamps, labeled) -> bool:
+    specs = load_specs(ATTACKS)
+    total = int(len(labeled))
+    n_anom = int(labeled["label"].sum()) if "label" in labeled else 0
+    problems = check_attacks(timestamps, specs, n_anom, total)
+    ts = _epoch_seconds(pd.DatetimeIndex(labeled.index))
+    lines = ["APROVADO" if not problems else "REPROVADO"]
+    for t in sorted(timestamps, key=lambda x: x["start"]):
+        n = int(((ts + 7.5 >= t["start"]) & (ts - 7.5 <= t["end"])).sum())
+        lines.append(f"span {t['technique']}={t['end'] - t['start']:.0f}s amostras={n}")
+    lines.append(f"anomalas={n_anom}/{total}")
+    lines += [f"PROBLEMA: {p}" for p in problems]
+    (out_dir / "integrity.txt").write_text("\n".join(lines) + "\n")
+    print("[integrity] " + " | ".join(lines), flush=True)
+    return not problems
 
 
 def collect_overhead(scenario: str, out_path: Path):
@@ -201,6 +246,9 @@ def main():
 
     out_dir = ROOT / "results" / scen / f"round{args.round}"
     out_dir.mkdir(parents=True, exist_ok=True)
+    # Congela a configuração efetiva (inclusive overrides de ambiente) para
+    # que uma reanálise futura não misture parâmetros de rodadas diferentes.
+    (out_dir / "run_config.yaml").write_text(yaml.safe_dump(CONFIG, sort_keys=False))
     log = open(out_dir / "experiment.log", "w")
     seed = EXP.get("seed", 42) + args.round
     log.write(f"[experiment] cenário={scen} rodada={args.round} seed={seed} "
@@ -211,7 +259,10 @@ def main():
     run_kubectl(context, ["apply", "-f", str(ROOT / "attacks" / "rbac.yaml")])
     preflight(context, cfg["prometheus"], log)
 
-    # 1. baseline de treino
+    # 1. baseline de treino. Com --skip-train, reutiliza a janela histórica
+    # imediatamente anterior, sem deixar t_train0 indefinido.
+    train_secs = EXP["train_minutes"] * 60
+    t_train0 = now_ts() - MARGIN
     if not args.skip_train:
         if args.round == 1 and EXP.get("warmup_minutes"):
             w = EXP["warmup_minutes"] * 60
@@ -219,10 +270,11 @@ def main():
                   f"antes do baseline da rodada 1...", flush=True)
             time.sleep(w)
         t_train0 = now_ts() - MARGIN
-        train_secs = EXP["train_minutes"] * 60
         print(f"[experiment] coleta baseline ({EXP['train_minutes']}min)...", flush=True)
         time.sleep(train_secs)
     t_train1 = now_ts() - MARGIN
+    if args.skip_train:
+        t_train0 = t_train1 - train_secs
     print(f"[experiment] consultando treino [{t_train0:.0f},{t_train1:.0f}]", flush=True)
     train_raw = out_dir / "train_raw.parquet"
     collect(scen, t_train0, t_train1, str(train_raw))
@@ -249,9 +301,11 @@ def main():
         attack_threads[name] = t
 
     test_secs = EXP["test_minutes"] * 60
-    # a coleta deve cobrir o último ataque (offset + duração + margem de agendamento)
+    # A coleta deve cobrir tanto a duração declarada do teste quanto o último
+    # ataque (offset + duração + margem de agendamento). Antes, test_minutes
+    # era lido mas não influenciava a duração real da rodada.
     last_end = max(a["offset_s"] + a["duration_s"] for a in ATTACKS.values())
-    window_end = t_test0 + last_end + 170
+    window_end = t_test0 + max(test_secs, last_end + 170)
     print(f"[experiment] janela de teste ({EXP['test_minutes']}min) c/ ataques... "
           f"(fim esperado {datetime.fromtimestamp(window_end, timezone.utc):%H:%M:%S})",
           flush=True)
@@ -276,6 +330,7 @@ def main():
     check_collects(train_df, test_df, log)
     labeled = apply_labels(str(out_dir / "test_features.parquet"),
                            str(ts_file), str(out_dir / "labeled.parquet"))
+    integrity_ok = write_integrity(out_dir, timestamps, labeled)
 
     seed = EXP.get("seed", 42) + args.round
     det = AnomalyDetector(scen, seed=seed).fit(train_df)
@@ -300,6 +355,10 @@ def main():
 
     log.write(f"[experiment] fim={datetime.now(timezone.utc).isoformat()}\n")
     log.close()
+    if not integrity_ok:
+        print(f"[experiment] REPROVADO na integridade cenário={scen} rodada={args.round}",
+              flush=True)
+        sys.exit(2)
     print(f"[experiment] CONCLUÍDO cenário={scen} rodada={args.round} -> {out_dir}", flush=True)
 
 

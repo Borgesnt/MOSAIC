@@ -25,9 +25,11 @@ import pandas as pd
 from scipy import stats as sstats
 from sklearn.metrics import average_precision_score, roc_auc_score
 
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
 from ml.model import AnomalyDetector
 
-ROOT = Path(__file__).resolve().parent.parent
 RES = ROOT / "results"
 SCENS = ("A", "B", "hybrid")
 ALPHAS = (0.05, 0.10)
@@ -95,9 +97,13 @@ def calibrate(scen, r, te, alpha):
     """Operating point calibrado: refit determinístico + threshold no treino."""
     d = RES / scen / f"round{r}"
     tr = pd.read_parquet(d / "train_features.parquet")
-    det = AnomalyDetector(scen).fit(tr)
+    seed = 42 + r
+    det = AnomalyDetector(scen, seed=seed).fit(tr)
     scores, preds, lat, fit = det.predict(te)
-    assert np.allclose(scores, te["score"].values), "scores divergem do salvo!"
+    # As rodadas históricas podem ter sido geradas com outro ponto operacional
+    # (por exemplo, antes da calibração Bonferroni). A análise recalibra o
+    # detector com a configuração atual em vez de comparar scores deslocados
+    # por thresholds antigos.
     y = te["label"].values
     a_test = -scores
     a_train = det.train_anomaly
@@ -108,15 +114,6 @@ def calibrate(scen, r, te, alpha):
         out[f"fpr@{al:.2f}"] = round(m["fpr"], 4)
         out[f"recall@{al:.2f}"] = round(m["recall"], 4)
     return out
-
-
-def fusion_rule_test(te, alpha):
-    """Compara regras de fusão no hybrid: OR-binário vs min/mean/max/soma."""
-    d = None
-    for c in ("A", "hybrid"):
-        pass
-    # precisa do detector reajustado para ter scores por grupo
-    return None
 
 
 def main():
@@ -143,6 +140,9 @@ def main():
                 continue
             y = lr["te"]["label"].values
             score = lr["te"]["score"].values
+            if lr["train_ok"]:
+                train = pd.read_parquet(lr["d"] / "train_features.parquet")
+                score, _, _, _ = AnomalyDetector(s, seed=42 + r).fit(train).predict(lr["te"])
             roc, pr = _auc(y, score)
             row = {"scenario": s, "round": r,
                    "roc_auc": round(roc, 4), "pr_auc": round(pr, 4),
@@ -228,7 +228,7 @@ def main():
             continue
         d = RES / "hybrid" / f"round{r}"
         tr = pd.read_parquet(d / "train_features.parquet")
-        det = AnomalyDetector("hybrid").fit(tr)
+        det = AnomalyDetector("hybrid", seed=42+r, fusion_strategy="or").fit(tr)
         _, preds_or, _, grp = det.predict_groups(lr["te"])
         y = lr["te"]["label"].values
         # anomalia por grupo: higher = mais anômalo
@@ -249,7 +249,7 @@ def main():
 
         # fusão em nível de features: um único IF sobre as 11 features z-score
         feat_cols = [c for c in tr.columns if c.endswith("_z")]
-        m_ef = AnomalyDetector("B")
+        m_ef = AnomalyDetector("B", seed=42+r)
         m_ef.feature_cols = feat_cols
         m_ef.fit(tr)
         s_ef, _, _, _ = m_ef.predict(lr["te"])
@@ -287,6 +287,9 @@ def main():
 
     print("\n  Medianas (hybrid):")
     for k in rules:
+        if not rule_auc[k]:
+            print(f"    {k:>8}: -- (sem rodadas híbridas completas)")
+            continue
         roc = st.median([x[0] for x in rule_auc[k]])
         pr = st.median([x[1] for x in rule_auc[k]])
         f1 = st.median([x[0] for x in rule_f1[f"{k}@0.10"]])

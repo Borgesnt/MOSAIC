@@ -1,0 +1,23 @@
+# Override para o cluster k3s na LetsCloud: Prometheus isolado no nó de
+# monitoração (label/taint mosaic.io/role=monitoring), fora dos nós do app.
+# Uso: MOSAIC_PROM_EXTRA_VALUES=monitoring/values-letscloud.yaml
+prometheus:
+  prometheusSpec:
+    nodeSelector:
+      mosaic.io/role: monitoring
+    tolerations:
+      - key: mosaic.io/role
+        operator: Equal
+        value: monitoring
+        effect: NoSchedule
+prometheusOperator:
+  nodeSelector:
+    mosaic.io/role: monitoring
+  tolerations:
+    - key: mosaic.io/role
+      operator: Equal
+      value: monitoring
+      effect: NoSchedule
+prometheus-node-exporter:
+  tolerations:
+    - operator: Exists

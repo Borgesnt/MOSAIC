@@ -1,0 +1,29 @@
+# Fontes externas usadas apenas como benchmarks secundários.
+# Elas não substituem o experimento MOSAIC: nenhuma contém simultaneamente
+# telemetria Cilium/eBPF e Istio/L7 do mesmo cluster sob mTLS.
+datasets:
+  attackmate_lateral_movement:
+    title: AttackMate Evaluation Data — Lateral Movement
+    source: https://zenodo.org/records/19810174
+    url: https://zenodo.org/records/19810174/files/lateral_movement_atomic.zip?download=1
+    checksum:
+      algorithm: md5
+      value: 4c2540f811d85ec3fe49d4bbf57f345e
+    format: zip
+    purpose: Validação secundária de detecção de movimentação lateral em tráfego e logs rotulados.
+    comparability: partial
+    citation: Landauer et al. (2026), AttackMate Evaluation Data, Zenodo record 19810174.
+  cicids2017:
+    title: CIC-IDS2017
+    source: https://www.unb.ca/cic/datasets/ids-2017.html
+    format: csv/pcap
+    purpose: Benchmark secundário de fluxos de rede rotulados.
+    comparability: partial
+    citation: Sharafaldin, Lashkari and Ghorbani (2018).
+  nf_unsw_nb15_v2:
+    title: NF-UNSW-NB15-v2
+    source: https://staff.itee.uq.edu.au/marius/NIDS_datasets/
+    format: csv
+    purpose: Benchmark secundário de fluxos NetFlow, incluindo Reconnaissance.
+    comparability: partial
+    citation: Sarhan, Layeghy and Portmann (2022).

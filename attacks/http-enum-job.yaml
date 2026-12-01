@@ -21,7 +21,8 @@ spec:
                 [ "$i" -gt 30 ] && echo "preflight falhou" && exit 1
                 sleep 2
               done
-              END=$(($(date +%s) + 45))
+              START=$(date +%s)
+              END=$((START + 45))
               i=0
               while [ "$(date +%s)" -lt "$END" ]; do
                 for p in admin.php wp-login.php .env api/v1/config api/v1/users dashboard backup.zip config.php readme.txt server-status redis.php debug shell.php test login console; do
@@ -30,4 +31,5 @@ spec:
                 done
                 i=$((i + 1))
               done
+              echo "MOSAIC_WINDOW start=$START end=$(date +%s)"
               echo "http_enum concluído"

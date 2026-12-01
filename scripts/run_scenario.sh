@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Executa as rodadas de um cenário MOSAIC sequencialmente.
 # Uso: scripts/run_scenario.sh <A|B|hybrid> [num_rounds] [inicio]
-set -uo pipefail
+set -euo pipefail
 
-SCEN="$1"
-ROUNDS="${2:-4}"
+SCEN="${1:?Uso: scripts/run_scenario.sh <A|B|hybrid> [num_rounds] [inicio]}"
+case "$SCEN" in A|B|hybrid) ;; *) echo "Cenário inválido: $SCEN" >&2; exit 2 ;; esac
+ROUNDS="${2:-10}"
 START="${3:-1}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PY="$ROOT/.venv/bin/python"

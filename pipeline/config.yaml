@@ -14,7 +14,8 @@ scenarios:
     cluster: kind-mosaic-b
     prometheus: http://localhost:9090
     features: [fwd_bytes, fwd_count, flows, syn, tw, orphan, rps, rate_2xx, rate_4xx, rate_5xx, p95]
-    ensemble: [A, B]          # sub-modelos IF independentes (eBPF + mesh), combinados por OR
+    fusion_strategy: single_if
+    fusion_groups: [A, B]
 
 features:
   # --- L3/L4 (Cilium/eBPF + Hubble + node_sockstat) ---
@@ -40,12 +41,12 @@ features:
 experiment:
   resolution: 15            # passo da grade temporal (s)
   fusion_window: 60         # janela de fusão (s) - usada no rate[1m]
-  train_minutes: 12         # baseline para treino do IsolationForest
-  test_minutes: 7           # janela de teste (com ataques)
-  rounds: 10                # repetições por cenário (oficial)
+  train_minutes: 60         # baseline oficial (60 min; 10 min degenerou o limiar no piloto)
+  test_minutes: 11          # janela de teste (com ataques e margem de coleta)
+  rounds: 6                 # repetições pareadas por cenário
   warmup_minutes: 5         # estabiliza a stack de rede antes da baseline da rodada 1
-  contamination: 0.20       # fração esperada de anomalias na janela de teste
-                             # (threshold = quantil dos scores de treino)
+  target_fpr: 0.05          # ponto operacional primário: até 5% de falsos alertas no treino
+  contamination: 0.05       # parâmetro do IsolationForest; alinhado ao ponto operacional
   seed: 42                  # semente base; cada rodada usa seed + round
   model:
     n_estimators: 200

@@ -35,8 +35,8 @@ def load_rounds(scenario: str) -> pd.DataFrame:
 
 
 def wilcoxon_pair(a: np.ndarray, b: np.ndarray, label: str):
-    n = min(len(a), len(b))
-    a, b = a[:n], b[:n]
+    """Compara vetores já alinhados pela mesma rodada experimental."""
+    n = len(a)
     if n < 2:
         return None
     try:
@@ -71,8 +71,14 @@ def main():
                       ("A", "hybrid", "A vs Hybrid"),
                       ("B", "hybrid", "B vs Hybrid")]:
         if a in data and b in data and len(data[a]) and len(data[b]):
-            r = wilcoxon_pair(pd.to_numeric(data[a][args.metric]).values,
-                              pd.to_numeric(data[b][args.metric]).values, lbl)
+            paired = data[a][["round", args.metric]].merge(
+                data[b][["round", args.metric]], on="round", suffixes=("_a", "_b")
+            ).dropna()
+            r = wilcoxon_pair(
+                pd.to_numeric(paired[f"{args.metric}_a"]).values,
+                pd.to_numeric(paired[f"{args.metric}_b"]).values,
+                lbl,
+            )
             if r:
                 r["metrica"] = args.metric
                 out_rows.append(r)
